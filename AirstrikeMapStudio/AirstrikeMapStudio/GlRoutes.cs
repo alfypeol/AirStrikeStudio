@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
@@ -9,6 +9,45 @@ using System.Windows.Media.Media3D;
 
 namespace AirstrikeStudio
 {
+    /// <summary>
+    /// Flat O(1) terrain height lookup grid indexed by (gy - minY) * width + (gx - minX).
+    /// Unpopulated cells are stored as <see cref="double.NaN"/>.
+    /// </summary>
+    public sealed class TerrainHeightGrid
+    {
+        private double[] heights;
+        private int minX;
+        private int minY;
+        private int width;
+        private int height;
+
+        public void Set(double[] data, int originX, int originY, int gridWidth, int gridHeight)
+        {
+            heights = data;
+            minX = originX;
+            minY = originY;
+            width = gridWidth;
+            height = gridHeight;
+        }
+
+        public bool TryGet(int gx, int gy, out double z)
+        {
+            int x = gx - minX;
+            int y = gy - minY;
+            if (heights != null && (uint)x < (uint)width && (uint)y < (uint)height)
+            {
+                double v = heights[y * width + x];
+                if (!double.IsNaN(v))
+                {
+                    z = v;
+                    return true;
+                }
+            }
+            z = 0;
+            return false;
+        }
+    }
+
     public sealed partial class GlTerrainControl
     {
         [DllImport("opengl32.dll")]
@@ -39,7 +78,14 @@ namespace AirstrikeStudio
         private int drawingRouteOwner = -1;
         private int routeOwner = -1;
 
-        private Dictionary<string, double> routeHeights = new Dictionary<string, double>();
+        // Flat O(1) terrain height grid replacing the old string-keyed Dictionary<string, double>.
+        private readonly TerrainHeightGrid routeHeights = new TerrainHeightGrid();
+
+        internal void SetTerrainHeights(double[] heights, int minX, int minY, int width, int height)
+            => routeHeights.Set(heights, minX, minY, width, height);
+
+        internal bool TryGetTerrainHeight(int gx, int gy, out double z)
+            => routeHeights.TryGet(gx, gy, out z);
 
         public int[] VisibleRouteObjects()
         {
@@ -224,10 +270,10 @@ namespace AirstrikeStudio
             int ix = Math.Min(map.Width - 1, (int)Math.Floor(x));
             int iy = Math.Min(map.Height - 1, (int)Math.Floor(y));
 
-            if (!routeHeights.TryGetValue(ix + "," + iy, out double a)
-                || !routeHeights.TryGetValue((ix + 1) + "," + iy, out double b)
-                || !routeHeights.TryGetValue(ix + "," + (iy + 1), out double c)
-                || !routeHeights.TryGetValue((ix + 1) + "," + (iy + 1), out double d))
+            if (!TryGetTerrainHeight(ix, iy, out double a)
+                || !TryGetTerrainHeight(ix + 1, iy, out double b)
+                || !TryGetTerrainHeight(ix, iy + 1, out double c)
+                || !TryGetTerrainHeight(ix + 1, iy + 1, out double d))
                 return 0;
 
             double tx = x - ix, ty = y - iy;
@@ -248,7 +294,7 @@ namespace AirstrikeStudio
                 Math.Cos(a) * Math.Cos(p),
                 Math.Sin(a) * Math.Cos(p),
                 Math.Sin(p));
-            var eye = new Point3D(CenterX * 40, CenterY * 40, 0) + offset * Distance;
+            var eye = new Point3D(CenterX * MapWorld.TileSize, CenterY * MapWorld.TileSize, 0) + offset * Distance;
             var delta = new Point3D(
                 MapWorld.RouteX(x),
                 MapWorld.RouteY(y),
@@ -349,7 +395,6 @@ namespace AirstrikeStudio
             if (VisibleRouteObjects().Length == 0) return;
 
             var p = SelectedIndex < 0 ? null : (routeDrag ? routeDraft : map.Objects[SelectedIndex]);
-
             int w = Math.Max(1, ClientSize.Width), h = Math.Max(1, ClientSize.Height);
 
             glEnable(GL_SCISSOR_TEST);
@@ -372,167 +417,12 @@ namespace AirstrikeStudio
             glColor4f(0.3f, 1, 0.8f, 1);
             if (p != null && p.Route.Count > 0)
             {
-                PointF spawn, first;
-                if (RouteScreen(p.X, p.Y - 1, out spawn) && RouteScreen(p.Route[0].X, p.Route[0].Y, out first))
-                {
-                    for (int i = 0; i < 20; i += 2)
-                    {
-                        RouteLine(
-                            new PointF(spawn.X + (first.X - spawn.X) * i / 20f,
-                                       spawn.Y + (first.Y - spawn.Y) * i / 20f),
-                            new PointF(spawn.X + (first.X - spawn.X) * (i + 1) / 20f,
-                                       spawn.Y + (first.Y - spawn.Y) * (i + 1) / 20f));
-                    }
-                    RouteArrow(spawn, first);
-                }
-
-                for (int i = 0; i < p.Route.Count; i++)
-                {
-                    var wp = p.Route[i];
-                    PointF at;
-                    if (!RouteScreen(wp.X, wp.Y, out at)) continue;
-
-                    glColor4f(0.3f, 1, 0.8f, 1);
-                    RouteBox(at, 4);
-                    RouteNumber(i + 1, at);
-
-                    if (i + 1 < p.Route.Count)
-                    {
-                        var n = p.Route[i + 1];
-                        PointF prev = at;
-                        bool valid = true;
-                        int steps = RouteSamples(wp, n);
-
-                        for (int j = 1; j <= steps; j++)
-                        {
-                            double t = j / (double)steps, u = 1 - t;
-                            double bx = u * u * u * wp.X + 3 * u * u * t * wp.BX
-                                      + 3 * u * t * t * n.AX + t * t * t * n.X;
-                            double by = u * u * u * wp.Y + 3 * u * u * t * wp.BY
-                                      + 3 * u * t * t * n.AY + t * t * t * n.Y;
-                            PointF next;
-                            bool ok = RouteScreen(bx, by, out next);
-
-                            if (ok && valid)
-                            {
-                                RouteLine(prev, next);
-                                if (j == steps / 2) RouteArrow(prev, next);
-                            }
-                            prev = next;
-                            valid = ok;
-                        }
-                    }
-
-                    if (i == RouteWaypoint)
-                    {
-                        PointF a, b;
-                        // Handle A: Arrival / incoming handle (Cyan)
-                        glColor4f(0.3f, 0.95f, 0.85f, 1);
-                        if (RouteScreen(wp.AX, wp.AY, out a))
-                        {
-                            RouteLine(at, a);
-                            RouteBox(a, routeHandle == 0 && routeDrag ? 4.5f : 3);
-                        }
-
-                        // Handle B: Departure / outgoing handle (Coral pink)
-                        glColor4f(1f, 0.45f, 0.65f, 1);
-                        if (RouteScreen(wp.BX, wp.BY, out b))
-                        {
-                            RouteLine(at, b);
-                            RouteBox(b, routeHandle == 1 && routeDrag ? 4.5f : 3);
-                        }
-
-                        // Center point: Amber for Free (Mode 0), Magenta for Smooth (Mode 1)
-                        if (wp.Mode == 0)
-                            glColor4f(1f, 0.85f, 0.2f, 1);
-                        else
-                            glColor4f(1f, 0.4f, 0.9f, 1);
-                        RouteBox(at, 7);
-                    }
-                }
-
-                // --- ROUTE PREVIEW ANIMATION (Fake 3D Sphere) ---
+                DrawActiveRoutePath(p);
                 if (PreviewRoute && p.Route.Count > 1)
-                {
-                    double totalLength = 0;
-                    var lengths = new double[p.Route.Count - 1];
-
-                    for (int i = 0; i < p.Route.Count - 1; i++)
-                    {
-                        var a = p.Route[i];
-                        var b = p.Route[i + 1];
-                        int steps = 50;
-                        double len = 0;
-                        PointF prevPt = RouteScreen3D(a.X, a.Y, RouteZ(a.X, a.Y));
-                        for (int j = 1; j <= steps; j++)
-                        {
-                            double t = j / (double)steps;
-                            double u = 1 - t;
-                            double x = u * u * u * a.X + 3 * u * u * t * a.BX + 3 * u * t * t * b.AX + t * t * t * b.X;
-                            double y = u * u * u * a.Y + 3 * u * u * t * a.BY + 3 * u * t * t * b.AY + t * t * t * b.Y;
-                            PointF cur = RouteScreen3D(x, y, RouteZ(x, y));
-                            len += Math.Sqrt((cur.X - prevPt.X) * (cur.X - prevPt.X) + (cur.Y - prevPt.Y) * (cur.Y - prevPt.Y));
-                            prevPt = cur;
-                        }
-                        lengths[i] = len;
-                        totalLength += len;
-                    }
-
-                    double speed = 200.0;
-                    double dist = (routeAnimTime * speed) % totalLength;
-                    int segment = 0;
-                    while (segment < lengths.Length - 1 && dist > lengths[segment])
-                    {
-                        dist -= lengths[segment];
-                        segment++;
-                    }
-
-                    double segmentT = lengths[segment] > 0 ? dist / lengths[segment] : 0;
-                    var sa = p.Route[segment];
-                    var sb = p.Route[segment + 1];
-                    double st = segmentT, su = 1 - st;
-                    double sx = su * su * su * sa.X + 3 * su * su * st * sa.BX + 3 * su * st * st * sb.AX + st * st * st * sb.X;
-                    double sy = su * su * su * sa.Y + 3 * su * su * st * sa.BY + 3 * su * st * st * sb.AY + st * st * st * sb.Y;
-
-                    PointF dotPos = RouteScreen3D(sx, sy, RouteZ(sx, sy));
-
-                    glColor4f(0.1f, 0.1f, 0.1f, 1); // Dark outline
-                    RouteBox(dotPos, 12);
-
-                    glColor4f(1.0f, 0.6f, 0.0f, 1); // Orange body
-                    RouteBox(dotPos, 9);
-
-                    glColor4f(1.0f, 1.0f, 0.4f, 1); // Yellow highlight
-                    RouteBox(new PointF(dotPos.X - 2, dotPos.Y - 2), 5);
-
-                    glColor4f(0.3f, 1, 0.8f, 1);
-                }
-                // ------------------------------------------------
+                    DrawRoutePreviewDot(p);
             }
 
-            // Live click-to-append waypoint preview in Edit Route mode
-            if (EditRoute && !routeDrag && routeHover && routeHoverPick < 0
-                && p != null && (AppendRouteOnClick || (ModifierKeys & Keys.Shift) != 0))
-            {
-                double fromX = p.Route.Count > 0 ? p.Route[p.Route.Count - 1].X : p.X;
-                double fromY = p.Route.Count > 0 ? p.Route[p.Route.Count - 1].Y : p.Y - 1;
-                if (RouteScreen(fromX, fromY, out PointF startPt)
-                    && RouteScreen(routeHoverX, routeHoverY, out PointF endPt))
-                {
-                    glColor4f(1.0f, 0.85f, 0.25f, 0.95f);
-                    for (int i = 0; i < 16; i += 2)
-                    {
-                        RouteLine(
-                            new PointF(startPt.X + (endPt.X - startPt.X) * i / 16f,
-                                       startPt.Y + (endPt.Y - startPt.Y) * i / 16f),
-                            new PointF(startPt.X + (endPt.X - startPt.X) * (i + 1) / 16f,
-                                       startPt.Y + (endPt.Y - startPt.Y) * (i + 1) / 16f));
-                    }
-                    RouteArrow(startPt, endPt);
-                    RouteBox(endPt, 5);
-                    RouteNumber(p.Route.Count + 1, endPt);
-                }
-            }
+            DrawAppendWaypointPreview(p);
 
             glPopMatrix();
             glMatrixMode(GL_PROJECTION);
@@ -540,6 +430,154 @@ namespace AirstrikeStudio
             glMatrixMode(GL_MODELVIEW);
             glEnable(GL_DEPTH_TEST);
             glDisable(GL_SCISSOR_TEST);
+        }
+
+        private void DrawActiveRoutePath(Placement p)
+        {
+            if (RouteScreen(p.X, p.Y - 1, out PointF spawn) && RouteScreen(p.Route[0].X, p.Route[0].Y, out PointF first))
+            {
+                DrawDashedRouteLine(spawn, first, 20);
+                RouteArrow(spawn, first);
+            }
+
+            for (int i = 0; i < p.Route.Count; i++)
+            {
+                var wp = p.Route[i];
+                if (!RouteScreen(wp.X, wp.Y, out PointF at)) continue;
+
+                glColor4f(0.3f, 1, 0.8f, 1);
+                RouteBox(at, 4);
+                RouteNumber(i + 1, at);
+
+                if (i + 1 < p.Route.Count)
+                    DrawRouteBezierSegment(wp, p.Route[i + 1], at);
+
+                if (i == RouteWaypoint)
+                    DrawSelectedWaypointHandles(wp, at);
+            }
+        }
+
+        private void DrawRouteBezierSegment(Waypoint wp, Waypoint n, PointF startScreen)
+        {
+            PointF prev = startScreen;
+            bool valid = true;
+            int steps = RouteSamples(wp, n);
+
+            for (int j = 1; j <= steps; j++)
+            {
+                double t = j / (double)steps, u = 1 - t;
+                double bx = u * u * u * wp.X + 3 * u * u * t * wp.BX + 3 * u * t * t * n.AX + t * t * t * n.X;
+                double by = u * u * u * wp.Y + 3 * u * u * t * wp.BY + 3 * u * t * t * n.AY + t * t * t * n.Y;
+                bool ok = RouteScreen(bx, by, out PointF next);
+
+                if (ok && valid)
+                {
+                    RouteLine(prev, next);
+                    if (j == steps / 2) RouteArrow(prev, next);
+                }
+                prev = next;
+                valid = ok;
+            }
+        }
+
+        private void DrawSelectedWaypointHandles(Waypoint wp, PointF at)
+        {
+            glColor4f(0.3f, 0.95f, 0.85f, 1);
+            if (RouteScreen(wp.AX, wp.AY, out PointF a))
+            {
+                RouteLine(at, a);
+                RouteBox(a, routeHandle == 0 && routeDrag ? 4.5f : 3);
+            }
+
+            glColor4f(1f, 0.45f, 0.65f, 1);
+            if (RouteScreen(wp.BX, wp.BY, out PointF b))
+            {
+                RouteLine(at, b);
+                RouteBox(b, routeHandle == 1 && routeDrag ? 4.5f : 3);
+            }
+
+            if (wp.Mode == 0) glColor4f(1f, 0.85f, 0.2f, 1);
+            else glColor4f(1f, 0.4f, 0.9f, 1);
+            RouteBox(at, 7);
+        }
+
+        private void DrawRoutePreviewDot(Placement p)
+        {
+            double totalLength = 0;
+            var lengths = new double[p.Route.Count - 1];
+
+            for (int i = 0; i < p.Route.Count - 1; i++)
+            {
+                var a = p.Route[i];
+                var b = p.Route[i + 1];
+                const int steps = 50;
+                double len = 0;
+                PointF prevPt = RouteScreen3D(a.X, a.Y, RouteZ(a.X, a.Y));
+                for (int j = 1; j <= steps; j++)
+                {
+                    double t = j / (double)steps, u = 1 - t;
+                    double x = u * u * u * a.X + 3 * u * u * t * a.BX + 3 * u * t * t * b.AX + t * t * t * b.X;
+                    double y = u * u * u * a.Y + 3 * u * u * t * a.BY + 3 * u * t * t * b.AY + t * t * t * b.Y;
+                    PointF cur = RouteScreen3D(x, y, RouteZ(x, y));
+                    len += Math.Sqrt((cur.X - prevPt.X) * (cur.X - prevPt.X) + (cur.Y - prevPt.Y) * (cur.Y - prevPt.Y));
+                    prevPt = cur;
+                }
+                lengths[i] = len;
+                totalLength += len;
+            }
+            if (totalLength <= 0) return;
+
+            double dist = (routeAnimTime * 200.0) % totalLength;
+            int segment = 0;
+            while (segment < lengths.Length - 1 && dist > lengths[segment])
+            {
+                dist -= lengths[segment];
+                segment++;
+            }
+
+            double st = lengths[segment] > 0 ? dist / lengths[segment] : 0;
+            double su = 1 - st;
+            var sa = p.Route[segment];
+            var sb = p.Route[segment + 1];
+            double sx = su * su * su * sa.X + 3 * su * su * st * sa.BX + 3 * su * st * st * sb.AX + st * st * st * sb.X;
+            double sy = su * su * su * sa.Y + 3 * su * su * st * sa.BY + 3 * su * st * st * sb.AY + st * st * st * sb.Y;
+            PointF dotPos = RouteScreen3D(sx, sy, RouteZ(sx, sy));
+
+            glColor4f(0.1f, 0.1f, 0.1f, 1);
+            RouteBox(dotPos, 12);
+            glColor4f(1.0f, 0.6f, 0.0f, 1);
+            RouteBox(dotPos, 9);
+            glColor4f(1.0f, 1.0f, 0.4f, 1);
+            RouteBox(new PointF(dotPos.X - 2, dotPos.Y - 2), 5);
+            glColor4f(0.3f, 1, 0.8f, 1);
+        }
+
+        private void DrawAppendWaypointPreview(Placement p)
+        {
+            if (!EditRoute || routeDrag || !routeHover || routeHoverPick >= 0 || p == null) return;
+            if (!AppendRouteOnClick && (ModifierKeys & Keys.Shift) == 0) return;
+
+            double fromX = p.Route.Count > 0 ? p.Route[p.Route.Count - 1].X : p.X;
+            double fromY = p.Route.Count > 0 ? p.Route[p.Route.Count - 1].Y : p.Y - 1;
+            if (!RouteScreen(fromX, fromY, out PointF startPt) || !RouteScreen(routeHoverX, routeHoverY, out PointF endPt))
+                return;
+
+            glColor4f(1.0f, 0.85f, 0.25f, 0.95f);
+            DrawDashedRouteLine(startPt, endPt, 16);
+            RouteArrow(startPt, endPt);
+            RouteBox(endPt, 5);
+            RouteNumber(p.Route.Count + 1, endPt);
+        }
+
+        private static void DrawDashedRouteLine(PointF a, PointF b, int segments)
+        {
+            float inv = 1f / segments;
+            for (int i = 0; i < segments; i += 2)
+            {
+                RouteLine(
+                    new PointF(a.X + (b.X - a.X) * i * inv, a.Y + (b.Y - a.Y) * i * inv),
+                    new PointF(a.X + (b.X - a.X) * (i + 1) * inv, a.Y + (b.Y - a.Y) * (i + 1) * inv));
+            }
         }
 
         private PointF RouteScreen3D(double x, double y, double z)
@@ -551,7 +589,7 @@ namespace AirstrikeStudio
                 Math.Cos(a) * Math.Cos(p),
                 Math.Sin(a) * Math.Cos(p),
                 Math.Sin(p));
-            var eye = new Point3D(CenterX * 40, CenterY * 40, 0) + offset * Distance;
+            var eye = new Point3D(CenterX * MapWorld.TileSize, CenterY * MapWorld.TileSize, 0) + offset * Distance;
             var delta = new Point3D(MapWorld.RouteX(x), MapWorld.RouteY(y), z) - eye;
             double depth = Vector3D.DotProduct(delta, -offset);
             if (depth < 1) return new PointF();
@@ -586,77 +624,14 @@ namespace AirstrikeStudio
         private void SetupRouteList(Panel panel)
         {
             var routePanel = new Panel { Dock = DockStyle.Bottom, Height = 195 };
-
-            var routeHeaderBar = new Panel
-            {
-                Dock = DockStyle.Top,
-                Height = 30,
-                Padding = new Padding(4, 2, 4, 2),
-                BackColor = Color.FromArgb(240, 243, 248),
-            };
-            routeHeaderTitle = new Label
-            {
-                Dock = DockStyle.Left,
-                AutoSize = true,
-                Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(40, 50, 70),
-                TextAlign = ContentAlignment.MiddleLeft,
-                Text = "Waypoints",
-            };
-            routeCollapseBtn = new Button
-            {
-                Dock = DockStyle.Right,
-                Text = "Hide ▲",
-                AutoSize = true,
-                MinimumSize = new Size(58, 25),
-                Font = new Font("Segoe UI", 8f),
-                Margin = new Padding(1),
-            };
-            routeClearBtn = new Button
-            {
-                Dock = DockStyle.Right,
-                Text = "Clear Route",
-                AutoSize = true,
-                MinimumSize = new Size(76, 25),
-                Font = new Font("Segoe UI", 8f),
-                Margin = new Padding(1),
-            };
-
-            routeCollapseBtn.Click += (s, e) =>
-            {
-                userForcedRouteCollapse = true;
-                SetWaypointPanelCollapsed(true);
-            };
-
-            routeClearBtn.Click += (s, e) =>
-            {
-                if (Preview.SelectedObjects.Length > 1)
-                {
-                    if (MessageBox.Show(this, "Clear waypoints for all selected objects?", "Clear Route", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
-                    {
-                        Preview.ClearSelectedRoute();
-                    }
-                }
-                else
-                {
-                    if (MessageBox.Show(this, "Clear all waypoints from this object's route?", "Clear Route", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
-                    {
-                        Preview.ClearSelectedRoute();
-                    }
-                }
-            };
-
-            routeHeaderBar.Controls.Add(routeHeaderTitle);
-            routeHeaderBar.Controls.Add(routeClearBtn);
-            routeHeaderBar.Controls.Add(routeCollapseBtn);
-            routePanel.Controls.Add(routeHeaderBar);
+            var routeHeaderBar = BuildRouteHeaderBar();
 
             var routeHint = new Label
             {
                 Dock = DockStyle.Top,
                 Height = 22,
                 AutoEllipsis = true,
-                Font = new Font("Segoe UI", 7.5f),
+                Font = EditorTheme.UiTiny,
                 ForeColor = SystemColors.GrayText,
                 Text = "Select row for handles • Drag points / pink handles in 3D",
             };
@@ -666,16 +641,16 @@ namespace AirstrikeStudio
                 Dock = DockStyle.Bottom,
                 Height = 32,
                 WrapContents = false,
-                Padding = new Padding(2, 2, 2, 2),
+                Padding = new Padding(2),
                 Margin = Padding.Empty,
             };
 
-            var add = new Button { Text = "+ WP", AutoSize = true, MinimumSize = new Size(42, 26), Margin = new Padding(1), Font = new Font("Segoe UI", 8.5f, FontStyle.Bold) };
-            var remove = new Button { Text = "− WP", AutoSize = true, MinimumSize = new Size(42, 26), Margin = new Padding(1), Font = new Font("Segoe UI", 8.5f, FontStyle.Bold) };
-            var up = new Button { Text = "↑", Width = 28, Height = 26, Margin = new Padding(1), Font = new Font("Segoe UI", 8.5f, FontStyle.Bold) };
-            var down = new Button { Text = "↓", Width = 28, Height = 26, Margin = new Padding(1), Font = new Font("Segoe UI", 8.5f, FontStyle.Bold) };
-            var precise = new Button { Text = "Edit…", AutoSize = true, MinimumSize = new Size(48, 26), Margin = new Padding(1), Font = new Font("Segoe UI", 8.5f) };
-            var routeToolsBtn = new Button { Text = "Route Tools ▾", AutoSize = true, MinimumSize = new Size(96, 26), Margin = new Padding(1), Font = new Font("Segoe UI", 8.5f, FontStyle.Bold) };
+            var add = new Button { Text = "+ WP", AutoSize = true, MinimumSize = new Size(42, 26), Margin = new Padding(1), Font = EditorTheme.UiCaptionBold };
+            var remove = new Button { Text = "− WP", AutoSize = true, MinimumSize = new Size(42, 26), Margin = new Padding(1), Font = EditorTheme.UiCaptionBold };
+            var up = new Button { Text = "↑", Width = 28, Height = 26, Margin = new Padding(1), Font = EditorTheme.UiCaptionBold };
+            var down = new Button { Text = "↓", Width = 28, Height = 26, Margin = new Padding(1), Font = EditorTheme.UiCaptionBold };
+            var precise = new Button { Text = "Edit…", AutoSize = true, MinimumSize = new Size(48, 26), Margin = new Padding(1), Font = EditorTheme.UiCaption };
+            var routeToolsBtn = new Button { Text = "Route Tools ▾", AutoSize = true, MinimumSize = new Size(96, 26), Margin = new Padding(1), Font = EditorTheme.UiCaptionBold };
 
             var tip = new ToolTip();
             tip.SetToolTip(add, "Add new waypoint to route");
@@ -684,133 +659,23 @@ namespace AirstrikeStudio
             tip.SetToolTip(down, "Move selected waypoint later in sequence");
             tip.SetToolTip(precise, "Edit waypoint coordinates and mode (or double-click row)");
             tip.SetToolTip(routeToolsBtn, "Additional route tools: curves, timing, tangent handles, export/import");
+            Disposed += (s, e) => tip.Dispose();
 
-            var routeMenu = new ContextMenuStrip();
+            var routeMenu = BuildRouteToolsMenu(
+                out var menuWaitSelected, out var menuWaitAll, out var menuFree, out var menuMirror,
+                out var menuSmooth, out var menuSmoothSharp, out var menuReverse, out var menuRotate,
+                out var menuExportCsv, out var menuImportCsv);
 
-            var menuWaitSelected = new ToolStripMenuItem("Set Selected Point Wait…");
-            var menuWaitAll = new ToolStripMenuItem("Set All Waypoints Wait…");
-
-            var menuFree = new ToolStripMenuItem("Tangent Handles: Free (Independent)");
-            var menuMirror = new ToolStripMenuItem("Tangent Handles: Mirrored (Symmetrical)");
-
-            var menuSmooth = new ToolStripMenuItem("Smooth Bezier Curve");
-            var menuSmoothSharp = new ToolStripMenuItem("Smooth Bezier Curve (Sharp Corners)");
-            var menuReverse = new ToolStripMenuItem("Reverse Route Direction");
-            var menuRotate = new ToolStripMenuItem("Rotate Route…");
-
-            var menuExportCsv = new ToolStripMenuItem("Export Route to CSV…");
-            var menuImportCsv = new ToolStripMenuItem("Import Route from CSV…");
-
-            routeMenu.Items.Add(menuWaitSelected);
-            routeMenu.Items.Add(menuWaitAll);
-            routeMenu.Items.Add(new ToolStripSeparator());
-            routeMenu.Items.Add(menuFree);
-            routeMenu.Items.Add(menuMirror);
-            routeMenu.Items.Add(new ToolStripSeparator());
-            routeMenu.Items.Add(menuSmooth);
-            routeMenu.Items.Add(menuSmoothSharp);
-            routeMenu.Items.Add(menuReverse);
-            routeMenu.Items.Add(menuRotate);
-            routeMenu.Items.Add(new ToolStripSeparator());
-            routeMenu.Items.Add(menuExportCsv);
-            routeMenu.Items.Add(menuImportCsv);
-
-            routeToolsBtn.Click += (s, e) =>
-            {
-                routeMenu.Show(routeToolsBtn, new Point(0, routeToolsBtn.Height));
-            };
+            routeToolsBtn.Click += (s, e) => routeMenu.Show(routeToolsBtn, new Point(0, routeToolsBtn.Height));
             routeList.ContextMenuStrip = routeMenu;
-
-            routeMenu.Opening += (s, e) =>
-            {
-                if (Preview.RouteWaypoint >= 0)
-                {
-                    var draft = Preview.SelectedDraft();
-                    if (draft != null && draft.Route != null && Preview.RouteWaypoint < draft.Route.Count)
-                    {
-                        var wp = draft.Route[Preview.RouteWaypoint];
-                        menuFree.Checked = (wp.Mode == 0);
-                        menuMirror.Checked = (wp.Mode == 1);
-                    }
-                }
-            };
-
             precise.Click += (s, e) => EditRoutePoint();
             routeList.DoubleClick += (s, e) => EditRoutePoint();
+            add.Click += (s, e) => Preview.AddRouteWaypoint();
+            remove.Click += (s, e) => Preview.DeleteRouteWaypoint();
+            up.Click += (s, e) => Preview.ReorderRouteWaypoint(-1);
+            down.Click += (s, e) => Preview.ReorderRouteWaypoint(+1);
 
-            menuFree.Click += (s, e) =>
-            {
-                Preview.SetCurrentWaypointMode(0);
-                routeList.Items.Clear();
-                routeList.Items.AddRange(Preview.RouteRows());
-            };
-            menuMirror.Click += (s, e) =>
-            {
-                Preview.SetCurrentWaypointMode(1);
-                routeList.Items.Clear();
-                routeList.Items.AddRange(Preview.RouteRows());
-            };
-            menuSmooth.Click += (s, e) => Preview.SmoothSelectedRoute(false);
-            menuSmoothSharp.Click += (s, e) => Preview.SmoothSelectedRoute(true);
-            menuReverse.Click += (s, e) => Preview.ReverseSelectedRoute();
-            menuRotate.Click += (s, e) => RotateRouteDialog();
-            menuWaitAll.Click += (s, e) => BulkRouteWaitDialog();
-            menuExportCsv.Click += (s, e) => TriggerExportRouteCsv();
-            menuImportCsv.Click += (s, e) => TriggerImportRouteCsv();
-
-            Action openWaitDialog = () =>
-            {
-                if (Preview.RouteWaypoint < 0) return;
-
-                using (var dialog = new Form
-                {
-                    Text = "Waypoint wait — interpretation depends on script",
-                    Width = 430,
-                    Height = 150,
-                    StartPosition = FormStartPosition.CenterParent,
-                })
-                {
-                    var input = new TextBox
-                    {
-                        Left = 15,
-                        Top = 15,
-                        Width = 380,
-                        Text = Preview.CurrentRouteWait()
-                            .ToString(System.Globalization.CultureInfo.CurrentCulture),
-                    };
-                    var apply = new Button
-                    {
-                        Text = "Apply",
-                        Left = 300,
-                        Top = 50,
-                        DialogResult = DialogResult.OK,
-                    };
-                    dialog.Controls.Add(input);
-                    dialog.Controls.Add(apply);
-                    dialog.AcceptButton = apply;
-
-                    if (dialog.ShowDialog(this) == DialogResult.OK)
-                    {
-                        float value;
-                        if (!float.TryParse(input.Text, out value)
-                            || float.IsNaN(value) || float.IsInfinity(value) || value < 0)
-                        {
-                            MessageBox.Show(this, "Enter a finite, non-negative wait value.");
-                        }
-                        else
-                        {
-                            Preview.SetRouteWait(value);
-                        }
-                    }
-                }
-            };
-            menuWaitSelected.Click += (s, e) => openWaitDialog();
-
-            toolsPanel.Controls.AddRange(new Control[]
-            {
-                add, remove, up, down, precise, routeToolsBtn
-            });
-
+            toolsPanel.Controls.AddRange(new Control[] { add, remove, up, down, precise, routeToolsBtn });
             routePanel.Controls.Add(routeHeaderBar);
             routePanel.Controls.Add(routeHint);
             routePanel.Controls.Add(toolsPanel);
@@ -820,22 +685,14 @@ namespace AirstrikeStudio
             routeHint.SendToBack();
             toolsPanel.SendToBack();
             routeList.BringToFront();
-
             panel.Controls.Add(routePanel);
-
-            add.Click += (s, e) => Preview.AddRouteWaypoint();
-            remove.Click += (s, e) => Preview.DeleteRouteWaypoint();
-            up.Click += (s, e) => Preview.ReorderRouteWaypoint(-1);
-            down.Click += (s, e) => Preview.ReorderRouteWaypoint(+1);
 
             Action updateTools = () =>
             {
                 bool selected = Preview.SelectedObjects.Length == 1;
                 bool anySelected = Preview.SelectedObjects.Length >= 1;
                 int count = routeList.Items.Count;
-                bool hasPoint = selected
-                             && Preview.RouteWaypoint >= 0
-                             && Preview.RouteWaypoint < count;
+                bool hasPoint = selected && Preview.RouteWaypoint >= 0 && Preview.RouteWaypoint < count;
 
                 if (routeHeaderTitle != null && !routeHeaderTitle.IsDisposed)
                     routeHeaderTitle.Text = count > 0 ? $"Waypoints ({count} pts)" : "Waypoints (None)";
@@ -858,15 +715,13 @@ namespace AirstrikeStudio
                 menuImportCsv.Enabled = anySelected;
             };
 
-            routeList.SelectedIndexChanged += (s, e) => updateTools();
-            Preview.SelectionChanged += (s, e) => updateTools();
-            updateTools();
-
             routeList.SelectedIndexChanged += (s, e) =>
             {
-                if (updatingRoutes) return;
-                Preview.RouteWaypoint = routeList.SelectedIndex;
-                Preview.Changed();
+                if (!updatingRoutes)
+                {
+                    Preview.RouteWaypoint = routeList.SelectedIndex;
+                    Preview.Changed();
+                }
                 updateTools();
             };
 
@@ -878,7 +733,158 @@ namespace AirstrikeStudio
                 if (Preview.RouteWaypoint >= 0 && Preview.RouteWaypoint < routeList.Items.Count)
                     routeList.SelectedIndex = Preview.RouteWaypoint;
                 updatingRoutes = false;
+                updateTools();
             };
+            updateTools();
+        }
+
+        private Panel BuildRouteHeaderBar()
+        {
+            var routeHeaderBar = new Panel
+            {
+                Dock = DockStyle.Top,
+                Height = 30,
+                Padding = new Padding(4, 2, 4, 2),
+                BackColor = Color.FromArgb(240, 243, 248),
+            };
+            routeHeaderTitle = new Label
+            {
+                Dock = DockStyle.Left,
+                AutoSize = true,
+                Font = EditorTheme.UiCaptionBold,
+                ForeColor = Color.FromArgb(40, 50, 70),
+                TextAlign = ContentAlignment.MiddleLeft,
+                Text = "Waypoints",
+            };
+            routeCollapseBtn = new Button
+            {
+                Dock = DockStyle.Right,
+                Text = "Hide ▲",
+                AutoSize = true,
+                MinimumSize = new Size(58, 25),
+                Font = EditorTheme.UiSmall,
+                Margin = new Padding(1),
+            };
+            routeClearBtn = new Button
+            {
+                Dock = DockStyle.Right,
+                Text = "Clear Route",
+                AutoSize = true,
+                MinimumSize = new Size(76, 25),
+                Font = EditorTheme.UiSmall,
+                Margin = new Padding(1),
+            };
+
+            routeCollapseBtn.Click += (s, e) =>
+            {
+                userForcedRouteCollapse = true;
+                SetWaypointPanelCollapsed(true);
+            };
+            routeClearBtn.Click += (s, e) =>
+            {
+                string prompt = Preview.SelectedObjects.Length > 1
+                    ? "Clear waypoints for all selected objects?"
+                    : "Clear all waypoints from this object's route?";
+                if (MessageBox.Show(this, prompt, "Clear Route", MessageBoxButtons.YesNo, MessageBoxIcon.Warning) == DialogResult.Yes)
+                    Preview.ClearSelectedRoute();
+            };
+
+            routeHeaderBar.Controls.Add(routeHeaderTitle);
+            routeHeaderBar.Controls.Add(routeClearBtn);
+            routeHeaderBar.Controls.Add(routeCollapseBtn);
+            return routeHeaderBar;
+        }
+
+        private ContextMenuStrip BuildRouteToolsMenu(
+            out ToolStripMenuItem menuWaitSelected,
+            out ToolStripMenuItem menuWaitAll,
+            out ToolStripMenuItem menuFree,
+            out ToolStripMenuItem menuMirror,
+            out ToolStripMenuItem menuSmooth,
+            out ToolStripMenuItem menuSmoothSharp,
+            out ToolStripMenuItem menuReverse,
+            out ToolStripMenuItem menuRotate,
+            out ToolStripMenuItem menuExportCsv,
+            out ToolStripMenuItem menuImportCsv)
+        {
+            var routeMenu = new ContextMenuStrip();
+            Disposed += (s, e) => routeMenu.Dispose();
+
+            menuWaitSelected = new ToolStripMenuItem("Set Selected Point Wait…", null, (s, e) => EditSelectedRouteWaitDialog());
+            menuWaitAll = new ToolStripMenuItem("Set All Waypoints Wait…", null, (s, e) => BulkRouteWaitDialog());
+            var freeItem = menuFree = new ToolStripMenuItem("Tangent Handles: Free (Independent)");
+            var mirrorItem = menuMirror = new ToolStripMenuItem("Tangent Handles: Mirrored (Symmetrical)");
+            menuSmooth = new ToolStripMenuItem("Smooth Bezier Curve", null, (s, e) => Preview.SmoothSelectedRoute(false));
+            menuSmoothSharp = new ToolStripMenuItem("Smooth Bezier Curve (Sharp Corners)", null, (s, e) => Preview.SmoothSelectedRoute(true));
+            menuReverse = new ToolStripMenuItem("Reverse Route Direction", null, (s, e) => Preview.ReverseSelectedRoute());
+            menuRotate = new ToolStripMenuItem("Rotate Route…", null, (s, e) => RotateRouteDialog());
+            menuExportCsv = new ToolStripMenuItem("Export Route to CSV…", null, (s, e) => TriggerExportRouteCsv());
+            menuImportCsv = new ToolStripMenuItem("Import Route from CSV…", null, (s, e) => TriggerImportRouteCsv());
+
+            freeItem.Click += (s, e) =>
+            {
+                Preview.SetCurrentWaypointMode(0);
+                routeList.Items.Clear();
+                routeList.Items.AddRange(Preview.RouteRows());
+            };
+            mirrorItem.Click += (s, e) =>
+            {
+                Preview.SetCurrentWaypointMode(1);
+                routeList.Items.Clear();
+                routeList.Items.AddRange(Preview.RouteRows());
+            };
+
+            routeMenu.Opening += (s, e) =>
+            {
+                if (Preview.RouteWaypoint < 0) return;
+                var draft = Preview.SelectedDraft();
+                if (draft != null && draft.Route != null && Preview.RouteWaypoint < draft.Route.Count)
+                {
+                    var wp = draft.Route[Preview.RouteWaypoint];
+                    freeItem.Checked = (wp.Mode == 0);
+                    mirrorItem.Checked = (wp.Mode == 1);
+                }
+            };
+
+            routeMenu.Items.AddRange(new ToolStripItem[]
+            {
+                menuWaitSelected, menuWaitAll, new ToolStripSeparator(),
+                menuFree, menuMirror, new ToolStripSeparator(),
+                menuSmooth, menuSmoothSharp, menuReverse, menuRotate, new ToolStripSeparator(),
+                menuExportCsv, menuImportCsv,
+            });
+            return routeMenu;
+        }
+
+        private void EditSelectedRouteWaitDialog()
+        {
+            if (Preview.RouteWaypoint < 0) return;
+            using (var dialog = new Form
+            {
+                Text = "Waypoint wait — interpretation depends on script",
+                Width = 430,
+                Height = 150,
+                StartPosition = FormStartPosition.CenterParent,
+            })
+            {
+                var input = new TextBox
+                {
+                    Left = 15,
+                    Top = 15,
+                    Width = 380,
+                    Text = Preview.CurrentRouteWait().ToString(System.Globalization.CultureInfo.CurrentCulture),
+                };
+                var apply = new Button { Text = "Apply", Left = 300, Top = 50, DialogResult = DialogResult.OK };
+                dialog.Controls.Add(input);
+                dialog.Controls.Add(apply);
+                dialog.AcceptButton = apply;
+
+                if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                if (!float.TryParse(input.Text, out float value) || float.IsNaN(value) || float.IsInfinity(value) || value < 0)
+                    MessageBox.Show(this, "Enter a finite, non-negative wait value.");
+                else
+                    Preview.SetRouteWait(value);
+            }
         }
 
         public void BulkRouteWaitDialog()
@@ -1038,7 +1044,7 @@ namespace AirstrikeStudio
                     Text = "Maintain object facing (keep original facing direction)",
                     Checked = true,
                     AutoSize = true,
-                    Font = new Font(dialog.Font, FontStyle.Bold),
+                    Font = EditorTheme.Font(dialog.Font, FontStyle.Bold),
                     Padding = new Padding(0, 8, 0, 0),
                 };
                 layout.Controls.Add(maintainFacing);

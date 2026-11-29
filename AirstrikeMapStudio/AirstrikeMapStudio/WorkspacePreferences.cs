@@ -40,6 +40,57 @@ namespace AirstrikeStudio
         public bool Maximized;
         public bool Routes = true;
         public bool IndependentHandles = true;
+        public bool DarkMode;
+
+        // Persisted Test Mission preferences (replaces process-local static fields)
+        public int TestMissionSlot = -1;
+        public Dictionary<string, string> TestGameExes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        public bool TestTeleportEnabled;
+        public double TestTeleportX = 16.0;
+        public double TestTeleportY = 0.0;
+
+        private static string NormalizeFolderKey(string dataFolder)
+        {
+            if (string.IsNullOrWhiteSpace(dataFolder)) return "";
+            try { return Path.GetFullPath(dataFolder).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar); }
+            catch { return dataFolder.Trim(); }
+        }
+
+        public string GetTestGameExe(string dataFolder)
+        {
+            string key = NormalizeFolderKey(dataFolder);
+            if (key.Length > 0 && TestGameExes != null && TestGameExes.TryGetValue(key, out string exe))
+                return exe;
+            return "";
+        }
+
+        public void SetTestGameExe(string dataFolder, string exePath)
+        {
+            string key = NormalizeFolderKey(dataFolder);
+            if (key.Length == 0) return;
+            if (TestGameExes == null)
+                TestGameExes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            if (string.IsNullOrWhiteSpace(exePath)) TestGameExes.Remove(key);
+            else TestGameExes[key] = exePath.Trim();
+        }
+
+        /// <summary>Default path of editor-preferences.txt beside the Map Studio binary.</summary>
+        public static string DefaultPath =>
+            Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "editor-preferences.txt");
+
+        /// <summary>Reads, mutates, and atomically writes the default preferences file.</summary>
+        public static void Update(Action<WorkspacePreferences> mutate, string path = null)
+        {
+            if (mutate == null) return;
+            string target = string.IsNullOrEmpty(path) ? DefaultPath : path;
+            try
+            {
+                var prefs = Read(target);
+                mutate(prefs);
+                prefs.Write(target);
+            }
+            catch (Exception logEx) { AppLog.Warn(logEx); }
+        }
 
         /// <summary>Up to five most-recently-used object names, newest first.</summary>
         public List<string> Recent = new List<string>();
@@ -72,9 +123,26 @@ namespace AirstrikeStudio
                         case "Maximized": result.Maximized = raw.Trim() == "1"; break;
                         case "Routes": result.Routes = raw.Trim() != "0"; break;
                         case "IndependentHandles": result.IndependentHandles = raw.Trim() != "0"; break;
+                        case "DarkMode": result.DarkMode = raw.Trim() == "1"; break;
+                        case "TestMissionSlot": if (Int(raw, -1, 500, out int tms)) result.TestMissionSlot = tms; break;
+                        case "TestTeleportEnabled": result.TestTeleportEnabled = raw.Trim() == "1"; break;
+                        case "TestTeleportX":
+                            if (double.TryParse(raw.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double tx) && tx >= 0 && tx <= 500)
+                                result.TestTeleportX = tx;
+                            break;
+                        case "TestTeleportY":
+                            if (double.TryParse(raw.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double ty) && ty >= 0 && ty <= 4000)
+                                result.TestTeleportY = ty;
+                            break;
 
                         default:
-                            if (key.StartsWith("RecentMap", StringComparison.Ordinal)
+                            if (key.StartsWith("TestGameExe|", StringComparison.Ordinal))
+                            {
+                                string folderKey = key.Substring("TestGameExe|".Length).Trim();
+                                if (folderKey.Length > 0 && !string.IsNullOrWhiteSpace(raw))
+                                    result.TestGameExes[folderKey] = raw.Trim();
+                            }
+                            else if (key.StartsWith("RecentMap", StringComparison.Ordinal)
                                 && int.TryParse(key.Substring(9), NumberStyles.Integer,
                                                 CultureInfo.InvariantCulture, out int rmi)
                                 && rmi >= 0 && rmi < 8
@@ -142,7 +210,21 @@ namespace AirstrikeStudio
                     "Maximized="  + (Maximized ? 1 : 0),
                     "Routes="     + (Routes    ? 1 : 0),
                     "IndependentHandles=" + (IndependentHandles ? 1 : 0),
+                    "DarkMode="   + (DarkMode  ? 1 : 0),
+                    "TestMissionSlot=" + TestMissionSlot,
+                    "TestTeleportEnabled=" + (TestTeleportEnabled ? 1 : 0),
+                    "TestTeleportX=" + TestTeleportX.ToString("0.##", CultureInfo.InvariantCulture),
+                    "TestTeleportY=" + TestTeleportY.ToString("0.##", CultureInfo.InvariantCulture),
                 };
+
+                if (TestGameExes != null)
+                {
+                    foreach (var kv in TestGameExes)
+                    {
+                        if (!string.IsNullOrWhiteSpace(kv.Key) && !string.IsNullOrWhiteSpace(kv.Value))
+                            lines.Add("TestGameExe|" + kv.Key + "=" + kv.Value);
+                    }
+                }
 
                 for (int i = 0; i < Recent.Count && i < 5; i++)
                     lines.Add("Recent" + i + "=" + Recent[i]);
@@ -216,6 +298,7 @@ namespace AirstrikeStudio
                 route.Checked = value.Routes;
                 scope.SelectedIndex = value.RouteScope;
                 Preview.IndependentHandles = value.IndependentHandles;
+                ApplyTheme(value.DarkMode);
 
                 // Restore bookmarks and recent objects before the visible
                 // layout settles, so the toolbar dropdown and the 1..5 jump
@@ -253,6 +336,7 @@ namespace AirstrikeStudio
             FormClosed += (s, e) =>
             {
                 Rectangle bounds = WindowState == FormWindowState.Normal ? Bounds : RestoreBounds;
+                var latest = WorkspacePreferences.Read(path);
                 var value = new WorkspacePreferences
                 {
                     Width = bounds.Width,
@@ -262,6 +346,12 @@ namespace AirstrikeStudio
                     Routes = Preview.ShowRoute,
                     RouteScope = Preview.RouteDisplayScope,
                     IndependentHandles = Preview.IndependentHandles,
+                    DarkMode = DarkModeEnabled,
+                    TestMissionSlot = latest.TestMissionSlot,
+                    TestGameExes = new Dictionary<string, string>(latest.TestGameExes, StringComparer.OrdinalIgnoreCase),
+                    TestTeleportEnabled = latest.TestTeleportEnabled,
+                    TestTeleportX = latest.TestTeleportX,
+                    TestTeleportY = latest.TestTeleportY,
                     Recent = new List<string>(RecentObjects),
                     RecentMaps = new List<string>(RecentMaps),
                     Bookmarks = new double[5][],

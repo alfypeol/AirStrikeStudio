@@ -75,8 +75,8 @@ namespace AirstrikeStudio
         public bool SampleTileAt(int screenX, int screenY)
         {
             if (!GroundAt(screenX, screenY, out Point3D hit)) return false;
-            int tx = (int)Math.Floor(hit.X / 40);
-            int ty = (int)Math.Floor(hit.Y / 40);
+            int tx = (int)Math.Floor(hit.X / MapWorld.TileSize);
+            int ty = (int)Math.Floor(hit.Y / MapWorld.TileSize);
             if (tx < 0 || ty < 0 || tx >= map.Width || ty >= map.Height) return false;
 
             uint cell = map.Cells[ty * map.Width + tx];
@@ -394,8 +394,8 @@ namespace AirstrikeStudio
             tileHover = GroundAt(x, y, out Point3D hit);
             if (tileHover)
             {
-                tileX = (int)Math.Floor(hit.X / 40);
-                tileY = (int)Math.Floor(hit.Y / 40);
+                tileX = (int)Math.Floor(hit.X / MapWorld.TileSize);
+                tileY = (int)Math.Floor(hit.Y / MapWorld.TileSize);
                 tileHover = tileX >= 0 && tileY >= 0 && tileX < map.Width && tileY < map.Height;
             }
             Invalidate();
@@ -499,17 +499,20 @@ namespace AirstrikeStudio
             glColor4f(1, erase ? 0 : 1, 1, alpha);
             glBegin(GL_QUADS);
 
-            foreach (int i in new[] { 0, 1, 2, 0, 2, 3 })
+            for (int k = 0; k < TileQuadIndices.Length; k++)
             {
+                int i = TileQuadIndices[k];
                 int uv = (i - turn + 4) % 4;
                 glTexCoord2d(dx[uv], 1 - dy[uv]);
 
-                routeHeights.TryGetValue((x + dx[i]) + "," + (y + dy[i]), out double z);
-                glVertex3f((x + dx[i]) * 40, (y + dy[i]) * 40, (float)(z + 0.4));
+                TryGetTerrainHeight(x + dx[i], y + dy[i], out double z);
+                glVertex3f((x + dx[i]) * MapWorld.TileSizeF, (y + dy[i]) * MapWorld.TileSizeF, (float)(z + 0.4));
             }
 
             glEnd();
         }
+
+        private static readonly int[] TileQuadIndices = { 0, 1, 2, 0, 2, 3 };
 
         /// <summary>
         /// Draws the tile cursor preview: a translucent overlay for the cells
@@ -574,10 +577,10 @@ namespace AirstrikeStudio
             for (int i = 0; i < 4; i++)
             {
                 int j = (i + 1) % 4;
-                routeHeights.TryGetValue(bx[i] + "," + by[i], out double zA);
-                routeHeights.TryGetValue(bx[j] + "," + by[j], out double zB);
-                glVertex3f(bx[i] * 40, by[i] * 40, (float)(zA + 2));
-                glVertex3f(bx[j] * 40, by[j] * 40, (float)(zB + 2));
+                TryGetTerrainHeight(bx[i], by[i], out double zA);
+                TryGetTerrainHeight(bx[j], by[j], out double zB);
+                glVertex3f(bx[i] * MapWorld.TileSizeF, by[i] * MapWorld.TileSizeF, (float)(zA + 2));
+                glVertex3f(bx[j] * MapWorld.TileSizeF, by[j] * MapWorld.TileSizeF, (float)(zB + 2));
             }
 
             glEnd();
@@ -644,6 +647,11 @@ namespace AirstrikeStudio
                     // Clear list FIRST to avoid WinForms redraw crashes
                     list.Items.Clear();
                     images.Images.Clear();
+                    // Force the native Win32 HIMAGELIST handle to exist BEFORE calling Images.Add(thumb).
+                    // Without a created handle, ImageList defers copying and stores the managed Bitmap
+                    // reference; disposing thumb inside `using` then crashes ImageList.CreateHandle()
+                    // with ArgumentException ("Parameter is not valid") when ListView creates its handle.
+                    _ = images.Handle;
 
                     try
                     {
@@ -655,14 +663,17 @@ namespace AirstrikeStudio
                                 var rect = TerrainViewer.AtlasRectangle(atlas.Width, atlas.Height, i);
                                 if (rect.IsEmpty) break;
 
-                                // Create a safe, clean 32bpp bitmap instead of passing the raw TGA clone
-                                var thumb = new Bitmap(rect.Width, rect.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-                                using (var g = Graphics.FromImage(thumb))
+                                // Create a safe, clean 32bpp bitmap instead of passing the raw TGA clone;
+                                // ImageList.Images.Add copies pixels into the Win32 HIMAGELIST, so dispose immediately.
+                                using (var thumb = new Bitmap(rect.Width, rect.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
                                 {
-                                    g.DrawImage(atlas, new Rectangle(0, 0, rect.Width, rect.Height), rect, GraphicsUnit.Pixel);
-                                }
+                                    using (var g = Graphics.FromImage(thumb))
+                                    {
+                                        g.DrawImage(atlas, new Rectangle(0, 0, rect.Width, rect.Height), rect, GraphicsUnit.Pixel);
+                                    }
 
-                                images.Images.Add(thumb);
+                                    images.Images.Add(thumb);
+                                }
                                 list.Items.Add(new ListViewItem("Tile " + i, i) { Tag = i });
                             }
                         }

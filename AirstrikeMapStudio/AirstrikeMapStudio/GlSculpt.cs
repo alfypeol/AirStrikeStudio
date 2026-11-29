@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Globalization;
@@ -177,13 +177,18 @@ namespace AirstrikeStudio
                         bmp.SetPixel(x, y, Color.FromArgb(b, b, b));
                     }
                 }
-                bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+                var fmt = path.EndsWith(".bmp", StringComparison.OrdinalIgnoreCase)
+                    ? System.Drawing.Imaging.ImageFormat.Bmp
+                    : System.Drawing.Imaging.ImageFormat.Png;
+                bmp.Save(path, fmt);
             }
         }
 
         public void ImportHeightmap(string path)
         {
-            using (var bmp = new Bitmap(path))
+            byte[] fileBytes = System.IO.File.ReadAllBytes(path);
+            using (var ms = new System.IO.MemoryStream(fileBytes))
+            using (var bmp = new Bitmap(ms))
             {
                 int w = map.Width;
                 int h = map.Height;
@@ -248,8 +253,8 @@ namespace AirstrikeStudio
             sculptHover = GroundAt(x, y, out Point3D hit);
             if (sculptHover)
             {
-                sculptX = hit.X / 40;
-                sculptY = hit.Y / 40;
+                sculptX = hit.X / MapWorld.TileSize;
+                sculptY = hit.Y / MapWorld.TileSize;
             }
 
             long now = inputClock.ElapsedMilliseconds;
@@ -483,20 +488,52 @@ namespace AirstrikeStudio
         /// material cache (which may have new bitmaps after a blend change)
         /// stays coherent.
         /// </remarks>
-        private void RebuildTerrain(Map copy)
+        private int terrainVersion;
+
+        private void RebuildTerrain(Map copy, bool heightsChanged = true)
         {
+            terrainVersion++;
             int previouslySelected = SelectedIndex;
+
+            // Capture existing scenery parts if only tile sheets/indices changed (no height or object count change)
+            bool preserveScenery = !heightsChanged
+                && copy.Width == map.Width
+                && copy.Height == map.Height
+                && copy.Objects.Count == map.Objects.Count
+                && sceneryIds.Count > 0;
+
+            List<GeometryModel3D> preservedParts = preserveScenery ? new List<GeometryModel3D>(sceneryIds.Keys) : null;
 
             scene = terrainProvider.UpdateHeightScene(copy.Cells);
             if (glContext != IntPtr.Zero)
                 wglMakeCurrent(deviceContext, glContext);
 
-            sceneryIds.Clear();
-            SceneryCount = 0;
-            SceneryReport.Clear();
-
             map = copy;
-            LoadScenery(assetRoot);
+
+            if (preserveScenery)
+            {
+                // Fast path for tile painting: heights and objects did not change, so reattach existing
+                // scenery parts directly onto the new terrain scene without reloading .obj/.m3d assets.
+                int insertAt = scene.Children.Count;
+                for (int i = 0; i < scene.Children.Count; i++)
+                {
+                    if (scene.Children[i] is GeometryModel3D g && TerrainViewer.IsWater(g.Material as DiffuseMaterial))
+                    {
+                        insertAt = i;
+                        break;
+                    }
+                }
+                foreach (var part in preservedParts)
+                    scene.Children.Insert(insertAt++, part);
+            }
+            else
+            {
+                sceneryIds.Clear();
+                SceneryCount = 0;
+                SceneryReport.Clear();
+                LoadScenery(assetRoot);
+            }
+
             selectionState.SetSelection(previouslySelected >= 0 ? new[] { previouslySelected } : null, map.Objects.Count);
             pickIndex.Invalidate();
 
@@ -573,8 +610,8 @@ namespace AirstrikeStudio
                 int gx = Math.Max(0, Math.Min(map.Width, (int)Math.Round(x)));
                 int gy = Math.Max(0, Math.Min(map.Height, (int)Math.Round(y)));
 
-                routeHeights.TryGetValue(gx + "," + gy, out double z);
-                glVertex3f((float)(x * 40), (float)(y * 40), (float)(z + 3));
+                TryGetTerrainHeight(gx, gy, out double z);
+                glVertex3f((float)(x * MapWorld.TileSize), (float)(y * MapWorld.TileSize), (float)(z + 3));
             }
             glEnd();
 
@@ -585,8 +622,8 @@ namespace AirstrikeStudio
                 int gy0 = Math.Max(0, Math.Min(map.Height, (int)Math.Round(rampStartY)));
                 int gx1 = Math.Max(0, Math.Min(map.Width, (int)Math.Round(sculptX)));
                 int gy1 = Math.Max(0, Math.Min(map.Height, (int)Math.Round(sculptY)));
-                routeHeights.TryGetValue(gx0 + "," + gy0, out double z0);
-                routeHeights.TryGetValue(gx1 + "," + gy1, out double z1);
+                TryGetTerrainHeight(gx0, gy0, out double z0);
+                TryGetTerrainHeight(gx1, gy1, out double z1);
 
                 double dx = sculptX - rampStartX;
                 double dy = sculptY - rampStartY;
@@ -595,27 +632,27 @@ namespace AirstrikeStudio
                 glColor4f(0.2f, 1.0f, 0.5f, 1.0f);
                 glBegin(GL_LINES);
                 // Center line
-                glVertex3f((float)(rampStartX * 40), (float)(rampStartY * 40), (float)(z0 + 4));
-                glVertex3f((float)(sculptX * 40), (float)(sculptY * 40), (float)(z1 + 4));
+                glVertex3f((float)(rampStartX * MapWorld.TileSize), (float)(rampStartY * MapWorld.TileSize), (float)(z0 + 4));
+                glVertex3f((float)(sculptX * MapWorld.TileSize), (float)(sculptY * MapWorld.TileSize), (float)(z1 + 4));
 
                 if (len > 1e-3)
                 {
                     double nx = -dy / len * BrushRadius;
                     double ny = dx / len * BrushRadius;
                     // Corridor side edges
-                    glVertex3f((float)((rampStartX + nx) * 40), (float)((rampStartY + ny) * 40), (float)(z0 + 4));
-                    glVertex3f((float)((sculptX + nx) * 40), (float)((sculptY + ny) * 40), (float)(z1 + 4));
+                    glVertex3f((float)((rampStartX + nx) * MapWorld.TileSize), (float)((rampStartY + ny) * MapWorld.TileSize), (float)(z0 + 4));
+                    glVertex3f((float)((sculptX + nx) * MapWorld.TileSize), (float)((sculptY + ny) * MapWorld.TileSize), (float)(z1 + 4));
 
-                    glVertex3f((float)((rampStartX - nx) * 40), (float)((rampStartY - ny) * 40), (float)(z0 + 4));
-                    glVertex3f((float)((sculptX - nx) * 40), (float)((sculptY - ny) * 40), (float)(z1 + 4));
+                    glVertex3f((float)((rampStartX - nx) * MapWorld.TileSize), (float)((rampStartY - ny) * MapWorld.TileSize), (float)(z0 + 4));
+                    glVertex3f((float)((sculptX - nx) * MapWorld.TileSize), (float)((sculptY - ny) * MapWorld.TileSize), (float)(z1 + 4));
 
                     // Start cap
-                    glVertex3f((float)((rampStartX - nx) * 40), (float)((rampStartY - ny) * 40), (float)(z0 + 4));
-                    glVertex3f((float)((rampStartX + nx) * 40), (float)((rampStartY + ny) * 40), (float)(z0 + 4));
+                    glVertex3f((float)((rampStartX - nx) * MapWorld.TileSize), (float)((rampStartY - ny) * MapWorld.TileSize), (float)(z0 + 4));
+                    glVertex3f((float)((rampStartX + nx) * MapWorld.TileSize), (float)((rampStartY + ny) * MapWorld.TileSize), (float)(z0 + 4));
 
                     // End cap
-                    glVertex3f((float)((sculptX - nx) * 40), (float)((sculptY - ny) * 40), (float)(z1 + 4));
-                    glVertex3f((float)((sculptX + nx) * 40), (float)((sculptY + ny) * 40), (float)(z1 + 4));
+                    glVertex3f((float)((sculptX - nx) * MapWorld.TileSize), (float)((sculptY - ny) * MapWorld.TileSize), (float)(z1 + 4));
+                    glVertex3f((float)((sculptX + nx) * MapWorld.TileSize), (float)((sculptY + ny) * MapWorld.TileSize), (float)(z1 + 4));
                 }
                 glEnd();
             }
@@ -642,45 +679,41 @@ namespace AirstrikeStudio
             var tool     = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 140, Margin = new Padding(3, 2, 4, 2) };
             tool.Items.AddRange(new object[]
             {
-                "Raise / lower",
-                "Level / flatten",
-                "Smooth",
-                "Noise / roughen",
-                "Ramp / slope (2-click)",
+                "Raise / lower", "Level / flatten", "Smooth", "Noise / roughen", "Ramp / slope (2-click)",
             });
             tool.SelectedIndex = 0;
 
-            var radius   = new NumericUpDown { Minimum = 1,   Maximum = 16,  Value = 2,   Width = 50, Margin = new Padding(1, 2, 6, 2) };
-            var strength = new NumericUpDown { Minimum = 1,   Maximum = 255, Value = 8,   Width = 50, Margin = new Padding(1, 2, 6, 2) };
-            var softness = new NumericUpDown { Minimum = 0,   Maximum = 100, Value = 100, Increment = 10, Width = 50, Margin = new Padding(1, 2, 6, 2) };
-
-            flow.Controls.Add(active);
-            flow.Controls.Add(tool);
-            flow.Controls.Add(lower);
-            flow.Controls.Add(new Label { Text = "Radius (cells)", AutoSize = true, Padding = new Padding(0, 5, 0, 0), Margin = new Padding(3, 2, 1, 2) });
-            flow.Controls.Add(radius);
-            flow.Controls.Add(new Label { Text = "Strength", AutoSize = true, Padding = new Padding(0, 5, 0, 0), Margin = new Padding(3, 2, 1, 2) });
-            flow.Controls.Add(strength);
-            flow.Controls.Add(new Label { Text = "Soft edge %", AutoSize = true, Padding = new Padding(0, 5, 0, 0), Margin = new Padding(3, 2, 1, 2) });
-            flow.Controls.Add(softness);
+            var radius   = new NumericUpDown { Minimum = 1, Maximum = 16,  Value = 2,   Width = 50, Margin = new Padding(1, 2, 6, 2) };
+            var strength = new NumericUpDown { Minimum = 1, Maximum = 255, Value = 8,   Width = 50, Margin = new Padding(1, 2, 6, 2) };
+            var softness = new NumericUpDown { Minimum = 0, Maximum = 100, Value = 100, Increment = 10, Width = 50, Margin = new Padding(1, 2, 6, 2) };
 
             var sample      = new CheckBox { Text = "Sample start height", Checked = true, AutoSize = true, Visible = false, Margin = new Padding(3, 4, 3, 2) };
             var targetLabel = new Label { Text = "Target (0–255)", AutoSize = true, Visible = false, Padding = new Padding(0, 5, 0, 0), Margin = new Padding(3, 2, 1, 2) };
             var target      = new NumericUpDown { Minimum = 0, Maximum = 255, Value = 128, Width = 55, Visible = false, Enabled = false, Margin = new Padding(1, 2, 6, 2) };
             var worldLabel  = new Label { AutoSize = true, Visible = false, Padding = new Padding(0, 5, 0, 0), Margin = new Padding(3, 2, 1, 2) };
 
-            flow.Controls.Add(sample);
-            flow.Controls.Add(targetLabel);
-            flow.Controls.Add(target);
-            flow.Controls.Add(worldLabel);
+            var undo = new Button { Text = "Undo", AutoSize = true, Margin = new Padding(3, 2, 3, 2) };
+            undo.Click += (s, e) => Preview.HistoryMove(false);
+            var redo = new Button { Text = "Redo", AutoSize = true, Margin = new Padding(3, 2, 3, 2) };
+            redo.Click += (s, e) => Preview.HistoryMove(true);
+
+            flow.Controls.AddRange(new Control[]
+            {
+                active, tool, lower,
+                new Label { Text = "Radius (cells)", AutoSize = true, Padding = new Padding(0, 5, 0, 0), Margin = new Padding(3, 2, 1, 2) }, radius,
+                new Label { Text = "Strength", AutoSize = true, Padding = new Padding(0, 5, 0, 0), Margin = new Padding(3, 2, 1, 2) }, strength,
+                new Label { Text = "Soft edge %", AutoSize = true, Padding = new Padding(0, 5, 0, 0), Margin = new Padding(3, 2, 1, 2) }, softness,
+                sample, targetLabel, target, worldLabel,
+                undo, redo,
+                BuildSculptPresetsButton(tool, sample, target),
+                BuildHeightmapMenuButton(),
+            });
 
             Action updateTargetText = () =>
             {
                 worldLabel.Text = sample.Checked
                     ? "Target picked on mouse-down"
-                    : string.Format(CultureInfo.InvariantCulture,
-                                    "World target: {0:F1}",
-                                    Preview.StoredHeightToWorld((int)target.Value));
+                    : string.Format(CultureInfo.InvariantCulture, "World target: {0:F1}", Preview.StoredHeightToWorld((int)target.Value));
             };
 
             tool.SelectedIndexChanged += (s, e) =>
@@ -692,17 +725,8 @@ namespace AirstrikeStudio
                 sample.Visible = target.Visible = targetLabel.Visible = worldLabel.Visible = tool.SelectedIndex == 1;
                 updateTargetText();
             };
-            sample.CheckedChanged += (s, e) =>
-            {
-                Preview.SampleFlatten = sample.Checked;
-                target.Enabled = !sample.Checked;
-                updateTargetText();
-            };
-            target.ValueChanged += (s, e) =>
-            {
-                Preview.FlattenHeight = (int)target.Value;
-                updateTargetText();
-            };
+            sample.CheckedChanged += (s, e) => { Preview.SampleFlatten = sample.Checked; target.Enabled = !sample.Checked; updateTargetText(); };
+            target.ValueChanged   += (s, e) => { Preview.FlattenHeight = (int)target.Value; updateTargetText(); };
             Preview.TerrainSettingsChanged += (s, e) =>
             {
                 int r = Math.Max((int)radius.Minimum, Math.Min((int)radius.Maximum, (int)Math.Round(Preview.BrushRadius)));
@@ -713,163 +737,116 @@ namespace AirstrikeStudio
                 updateTargetText();
             };
 
-            var undo = new Button { Text = "Undo", AutoSize = true, Margin = new Padding(3, 2, 3, 2) };
-            undo.Click += (s, e) => Preview.HistoryMove(false);
-            flow.Controls.Add(undo);
-
-            var redo = new Button { Text = "Redo", AutoSize = true, Margin = new Padding(3, 2, 3, 2) };
-            redo.Click += (s, e) => Preview.HistoryMove(true);
-            flow.Controls.Add(redo);
-
-            var presetsBtn = new Button { Text = "Level Presets ▾", AutoSize = true, Margin = new Padding(3, 2, 3, 2) };
-            var presetsMenu = new ContextMenuStrip();
-            var presetWater = new ToolStripMenuItem("Water Level (Carve lake / sea)", null, (s, e) =>
-            {
-                int? wh = Preview.WaterStoredHeight;
-                if (wh.HasValue)
-                {
-                    tool.SelectedIndex = 1;
-                    sample.Checked = false;
-                    target.Value = wh.Value;
-                }
-                else
-                {
-                    MessageBox.Show(this, "This map has no water plane defined.", "Terrain Presets");
-                }
-            });
-            var presetLow = new ToolStripMenuItem("Lowland (Height 64)", null, (s, e) =>
-            {
-                tool.SelectedIndex = 1;
-                sample.Checked = false;
-                target.Value = 64;
-            });
-            var presetMid = new ToolStripMenuItem("Mid-Plains (Height 128)", null, (s, e) =>
-            {
-                tool.SelectedIndex = 1;
-                sample.Checked = false;
-                target.Value = 128;
-            });
-            var presetHigh = new ToolStripMenuItem("Highland / Mountain (Height 192)", null, (s, e) =>
-            {
-                tool.SelectedIndex = 1;
-                sample.Checked = false;
-                target.Value = 192;
-            });
-            var presetFloor = new ToolStripMenuItem("Absolute Min (Height 0)", null, (s, e) =>
-            {
-                tool.SelectedIndex = 1;
-                sample.Checked = false;
-                target.Value = 0;
-            });
-            var presetCeil = new ToolStripMenuItem("Absolute Max (Height 255)", null, (s, e) =>
-            {
-                tool.SelectedIndex = 1;
-                sample.Checked = false;
-                target.Value = 255;
-            });
-            presetsMenu.Items.AddRange(new ToolStripItem[] {
-                presetWater, new ToolStripSeparator(), presetLow, presetMid, presetHigh, new ToolStripSeparator(), presetFloor, presetCeil
-            });
-            presetsBtn.Click += (s, e) => presetsMenu.Show(presetsBtn, 0, presetsBtn.Height);
-            flow.Controls.Add(presetsBtn);
-
-            var heightmapBtn = new Button { Text = "Heightmap ▾", AutoSize = true, Margin = new Padding(3, 2, 3, 2) };
-            var heightmapMenu = new ContextMenuStrip();
-            var menuExportHm = new ToolStripMenuItem("Export Heightmap (PNG)…", null, (s, e) =>
-            {
-                using (var sfd = new SaveFileDialog
-                {
-                    Filter = "PNG Image (*.png)|*.png|Bitmap Image (*.bmp)|*.bmp",
-                    Title = "Export Terrain Heightmap",
-                    FileName = (string.IsNullOrEmpty(Preview.TerrainName) ? "map" : Preview.TerrainName) + "_heightmap.png"
-                })
-                {
-                    if (sfd.ShowDialog(this) == DialogResult.OK)
-                    {
-                        try
-                        {
-                            Preview.ExportHeightmap(sfd.FileName);
-                            MessageBox.Show(this, "Heightmap successfully exported to:\r\n" + sfd.FileName, "Export Heightmap");
-                        }
-                        catch (Exception ex)
-                        {
-                            MessageBox.Show(this, "Export failed: " + ex.Message, "Error");
-                        }
-                    }
-                }
-            });
-            var menuImportHm = new ToolStripMenuItem("Import Heightmap (PNG / BMP)…", null, (s, e) =>
-            {
-                using (var ofd = new OpenFileDialog
-                {
-                    Filter = "Image Files (*.png;*.bmp;*.jpg)|*.png;*.bmp;*.jpg|All Files (*.*)|*.*",
-                    Title = "Import Terrain Heightmap"
-                })
-                {
-                    if (ofd.ShowDialog(this) == DialogResult.OK)
-                    {
-                        if (MessageBox.Show(this,
-                            "Importing a heightmap will replace all terrain elevations on the map.\r\nExisting objects and routes will remain.\r\n\r\nContinue?",
-                            "Confirm Heightmap Import",
-                            MessageBoxButtons.YesNo,
-                            MessageBoxIcon.Question) == DialogResult.Yes)
-                        {
-                            try
-                            {
-                                Preview.ImportHeightmap(ofd.FileName);
-                                MessageBox.Show(this, "Heightmap successfully applied to terrain.", "Import Heightmap");
-                            }
-                            catch (Exception ex)
-                            {
-                                MessageBox.Show(this, "Import failed: " + ex.Message, "Error");
-                            }
-                        }
-                    }
-                }
-            });
-            heightmapMenu.Items.AddRange(new ToolStripItem[] { menuExportHm, menuImportHm });
-            heightmapBtn.Click += (s, e) => heightmapMenu.Show(heightmapBtn, 0, heightmapBtn.Height);
-            flow.Controls.Add(heightmapBtn);
-
-            var readout = new Label
-            {
-                Text = Preview.TerrainReadout,
-                AutoSize = false,
-                Dock = DockStyle.Bottom,
-                Height = 24,
-                Padding = new Padding(6, 4, 0, 0),
-            };
+            var readout = new Label { Text = Preview.TerrainReadout, AutoSize = false, Dock = DockStyle.Bottom, Height = 24, Padding = new Padding(6, 4, 0, 0) };
             tab.Controls.Add(readout);
             flow.BringToFront();
             Preview.TerrainHoverChanged += (s, e) => readout.Text = Preview.TerrainReadout;
 
             var tip = new ToolTip();
-            tip.SetToolTip(active,
-                "Drag to brush; terrain updates on release. Escape cancels. " +
-                "Shift reverses raise/lower. Right-drag pans. One stroke = one undo.");
-            tip.SetToolTip(softness,
-                "0%: firm, uniform brush. 100%: gradual falloff from centre to edge.");
-            tip.SetToolTip(strength,
-                "Maximum stored-height change per stroke. Level with strength 255 " +
-                "and soft edge 0% reaches the chosen height in one stroke.");
+            tip.SetToolTip(active, "Drag to brush; terrain updates on release. Escape cancels. Shift reverses raise/lower. Right-drag pans. One stroke = one undo.");
+            tip.SetToolTip(softness, "0%: firm, uniform brush. 100%: gradual falloff from centre to edge.");
+            tip.SetToolTip(strength, "Maximum stored-height change per stroke. Level with strength 255 and soft edge 0% reaches the chosen height in one stroke.");
             Disposed += (s, e) => tip.Dispose();
 
-            // Wire the checkbox to the global editing-mode switcher.
             RegisterEditingCheck(active, EditingMode.Terrain);
-
-            lower.CheckedChanged      += (s, e) => Preview.BrushLower    = lower.Checked;
-            radius.ValueChanged       += (s, e) => Preview.BrushRadius   = (double)radius.Value;
-            strength.ValueChanged     += (s, e) => Preview.BrushStrength = (int)strength.Value;
-            softness.ValueChanged     += (s, e) => Preview.BrushSoftness = (double)softness.Value / 100;
-
-            // Leaving the Terrain tab turns the brush off so the user does not
-            // accidentally sculpt while intending to place objects.
-            tabs.SelectedIndexChanged += (s, e) =>
-            {
-                if (tabs.SelectedTab != tab) active.Checked = false;
-            };
-
+            lower.CheckedChanged  += (s, e) => Preview.BrushLower    = lower.Checked;
+            radius.ValueChanged   += (s, e) => Preview.BrushRadius   = (double)radius.Value;
+            strength.ValueChanged += (s, e) => Preview.BrushStrength = (int)strength.Value;
+            softness.ValueChanged += (s, e) => Preview.BrushSoftness = (double)softness.Value / 100;
+            tabs.SelectedIndexChanged += (s, e) => { if (tabs.SelectedTab != tab) active.Checked = false; };
             updateTargetText();
+        }
+
+        private Button BuildSculptPresetsButton(ComboBox tool, CheckBox sample, NumericUpDown target)
+        {
+            var presetsBtn = new Button { Text = "Level Presets ▾", AutoSize = true, Margin = new Padding(3, 2, 3, 2) };
+            var presetsMenu = new ContextMenuStrip();
+            Disposed += (s, e) => presetsMenu.Dispose();
+
+            Action<int> applyPreset = level => { tool.SelectedIndex = 1; sample.Checked = false; target.Value = level; };
+            var presetWater = new ToolStripMenuItem("Water Level (Carve lake / sea)", null, (s, e) =>
+            {
+                int? wh = Preview.WaterStoredHeight;
+                if (wh.HasValue) applyPreset(wh.Value);
+                else MessageBox.Show(this, "This map has no water plane defined.", "Terrain Presets");
+            });
+
+            presetsMenu.Items.AddRange(new ToolStripItem[]
+            {
+                presetWater,
+                new ToolStripSeparator(),
+                new ToolStripMenuItem("Lowland (Height 64)", null, (s, e) => applyPreset(64)),
+                new ToolStripMenuItem("Mid-Plains (Height 128)", null, (s, e) => applyPreset(128)),
+                new ToolStripMenuItem("Highland / Mountain (Height 192)", null, (s, e) => applyPreset(192)),
+                new ToolStripSeparator(),
+                new ToolStripMenuItem("Absolute Min (Height 0)", null, (s, e) => applyPreset(0)),
+                new ToolStripMenuItem("Absolute Max (Height 255)", null, (s, e) => applyPreset(255)),
+            });
+            presetsBtn.Click += (s, e) => presetsMenu.Show(presetsBtn, 0, presetsBtn.Height);
+            return presetsBtn;
+        }
+
+        private Button BuildHeightmapMenuButton()
+        {
+            var heightmapBtn = new Button { Text = "Heightmap ▾", AutoSize = true, Margin = new Padding(3, 2, 3, 2) };
+            var heightmapMenu = new ContextMenuStrip();
+            Disposed += (s, e) => heightmapMenu.Dispose();
+
+            heightmapMenu.Items.AddRange(new ToolStripItem[]
+            {
+                new ToolStripMenuItem("Export Heightmap (PNG)…", null, (s, e) => ExportHeightmapDialog()),
+                new ToolStripMenuItem("Import Heightmap (PNG / BMP)…", null, (s, e) => ImportHeightmapDialog()),
+            });
+            heightmapBtn.Click += (s, e) => heightmapMenu.Show(heightmapBtn, 0, heightmapBtn.Height);
+            return heightmapBtn;
+        }
+
+        private void ExportHeightmapDialog()
+        {
+            using (var sfd = new SaveFileDialog
+            {
+                Filter = "PNG Image (*.png)|*.png|Bitmap Image (*.bmp)|*.bmp",
+                Title = "Export Terrain Heightmap",
+                FileName = (string.IsNullOrEmpty(Preview.TerrainName) ? "map" : Preview.TerrainName) + "_heightmap.png",
+            })
+            {
+                if (sfd.ShowDialog(this) != DialogResult.OK) return;
+                try
+                {
+                    Preview.ExportHeightmap(sfd.FileName);
+                    MessageBox.Show(this, "Heightmap successfully exported to:\r\n" + sfd.FileName, "Export Heightmap");
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(this, "Export failed: " + ex.Message, "Error");
+                }
+            }
+        }
+
+        private void ImportHeightmapDialog()
+        {
+            using (var ofd = new OpenFileDialog
+            {
+                Filter = "Image Files (*.png;*.bmp;*.jpg)|*.png;*.bmp;*.jpg|All Files (*.*)|*.*",
+                Title = "Import Terrain Heightmap",
+            })
+            {
+                if (ofd.ShowDialog(this) != DialogResult.OK) return;
+                if (MessageBox.Show(this,
+                    "Importing a heightmap will replace all terrain elevations on the map.\r\nExisting objects and routes will remain.\r\n\r\nContinue?",
+                    "Confirm Heightmap Import", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                    return;
+
+                try
+                {
+                    Preview.ImportHeightmap(ofd.FileName);
+                    MessageBox.Show(this, "Heightmap successfully applied to terrain.", "Import Heightmap");
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(this, "Import failed: " + ex.Message, "Error");
+                }
+            }
         }
     }
 }

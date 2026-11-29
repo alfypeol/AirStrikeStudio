@@ -114,8 +114,9 @@ namespace AirstrikeStudio
                     var scr = ScrFile.Parse(System.IO.File.ReadAllBytes(full));
                     return "Valid RCSL (" + scr.Code.Count + " instructions, " + scr.ActiveEntryRoles() + ")";
                 }
-                catch
+                catch (Exception logEx)
                 {
+                    AppLog.Warn(logEx);
                     return "Path outside data folder or invalid";
                 }
             }
@@ -170,8 +171,9 @@ namespace AirstrikeStudio
                     var scr = ScrFile.Parse(System.IO.File.ReadAllBytes(full));
                     return scr.Funcs.Count > 0 ? string.Join(", ", scr.Funcs) : "None";
                 }
-                catch
+                catch (Exception logEx)
                 {
+                    AppLog.Warn(logEx);
                     return "Invalid .scr";
                 }
             }

@@ -72,13 +72,13 @@ namespace AirstrikeStudio
             int nx, ny;
             if (GridSnap)
             {
-                nx = Math.Max(short.MinValue, Math.Min(short.MaxValue, (int)Math.Round(hit.X / 40)));
-                ny = Math.Max(short.MinValue, Math.Min(short.MaxValue, (int)Math.Round(hit.Y / 40)));
+                nx = Math.Max(short.MinValue, Math.Min(short.MaxValue, (int)Math.Round(hit.X / MapWorld.TileSize)));
+                ny = Math.Max(short.MinValue, Math.Min(short.MaxValue, (int)Math.Round(hit.Y / MapWorld.TileSize)));
             }
             else
             {
-                nx = Math.Max(short.MinValue, Math.Min(short.MaxValue, p.X + (int)Math.Round((hit.X - dragAnchor.X) / 40)));
-                ny = Math.Max(short.MinValue, Math.Min(short.MaxValue, p.Y + (int)Math.Round((hit.Y - dragAnchor.Y) / 40)));
+                nx = Math.Max(short.MinValue, Math.Min(short.MaxValue, p.X + (int)Math.Round((hit.X - dragAnchor.X) / MapWorld.TileSize)));
+                ny = Math.Max(short.MinValue, Math.Min(short.MaxValue, p.Y + (int)Math.Round((hit.Y - dragAnchor.Y) / MapWorld.TileSize)));
             }
 
             dragValid = GroupDestination(SelectedObjects, nx - p.X, ny - p.Y);
@@ -87,8 +87,8 @@ namespace AirstrikeStudio
             dragX = nx;
             dragY = ny;
             dragOffset = new Vector3D(
-                (nx - p.X) * 40,
-                (ny - p.Y) * 40,
+                (nx - p.X) * MapWorld.TileSize,
+                (ny - p.Y) * MapWorld.TileSize,
                 ObjectZ(p, nx, ny) - ObjectZ(p, p.X, p.Y));
         }
 
@@ -117,8 +117,8 @@ namespace AirstrikeStudio
         private Vector3D DragObjectOffset(int index)
         {
             var p = map.Objects[index];
-            int dx = (int)Math.Round(dragOffset.X / 40);
-            int dy = (int)Math.Round(dragOffset.Y / 40);
+            int dx = (int)Math.Round(dragOffset.X / MapWorld.TileSize);
+            int dy = (int)Math.Round(dragOffset.Y / MapWorld.TileSize);
             return new Vector3D(
                 dragOffset.X,
                 dragOffset.Y,

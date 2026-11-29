@@ -76,7 +76,7 @@ namespace AirstrikeStudio
             StartPosition = FormStartPosition.CenterParent;
             BackColor = Color.FromArgb(20, 28, 37);
             ForeColor = Color.White;
-            Font = new Font("Segoe UI", 10);
+            Font = EditorTheme.Font("Segoe UI", 10);
 
             var header = new Label
             {

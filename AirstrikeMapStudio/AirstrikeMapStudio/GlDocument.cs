@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
@@ -18,6 +18,7 @@ namespace AirstrikeStudio
         // ═════════════════════════════════════════════════════════════════
 
         private Func<bool> newDocument, documentDirty;
+        private Func<int> undoCountProvider, redoCountProvider;
         public bool NextMapCreated { get; private set; }
         public bool MapResized { get; private set; }
         private Func<bool> resizeMapAction;
@@ -143,17 +144,8 @@ namespace AirstrikeStudio
              && !text.StartsWith("Check map", StringComparison.OrdinalIgnoreCase)
              && !text.StartsWith("Test mission", StringComparison.OrdinalIgnoreCase))
             {
-                Action trigger = () =>
-                {
-                    try
-                    {
-                        typeof(Button).GetMethod("OnClick", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
-                            ?.Invoke(button, new object[] { EventArgs.Empty });
-                    }
-                    catch (Exception logEx) { AppLog.Warn(logEx); }
-                };
                 var item = new ToolStripMenuItem(button.Text);
-                item.Click += (s, e) => trigger();
+                item.Click += (s, e) => button.PerformClick();
                 button.TextChanged += (s, e) => item.Text = button.Text;
                 button.EnabledChanged += (s, e) => item.Enabled = button.Enabled;
                 menuTools.DropDownItems.Add(item);
@@ -174,6 +166,12 @@ namespace AirstrikeStudio
         {
             documentDirty = dirty;
             RefreshDocumentTitle();
+        }
+
+        public void ConnectUndoCounts(Func<int> undoCount, Func<int> redoCount)
+        {
+            undoCountProvider = undoCount;
+            redoCountProvider = redoCount;
         }
 
         public void RecordRecentMap(string mapPath)
@@ -264,7 +262,7 @@ namespace AirstrikeStudio
             bool dirty = documentDirty != null ? documentDirty() : name.StartsWith("● ");
 
             Text = name + " — 3D map editor";
-            if (documentStatus != null)
+            if (documentStatus != null && string.IsNullOrEmpty(activeToastText))
             {
                 documentStatus.Text = (dirty ? "● Unsaved changes — " : "Saved — ")
                                     + name.TrimStart('●', ' ')
@@ -357,33 +355,117 @@ namespace AirstrikeStudio
             }
         }
 
-        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        private Dictionary<Keys, Func<bool>> globalShortcuts;
+        private Dictionary<Keys, Func<bool>> nonEditorShortcuts;
+        private HashSet<Keys> valueEditorReservedShortcuts;
+
+        private void EnsureShortcutTables()
         {
-            // Camera bookmarks (only if a text box isn't focused)
-            if (!ValueEditorHasFocus())
+            if (globalShortcuts != null) return;
+
+            valueEditorReservedShortcuts = new HashSet<Keys>
             {
-                // Save Bookmark (Ctrl + 1 to 5)
-                if (keyData >= (Keys.Control | Keys.D1) && keyData <= (Keys.Control | Keys.D5))
+                Keys.Control | Keys.Z,
+                Keys.Control | Keys.Y,
+                Keys.Control | Keys.Shift | Keys.Z,
+                Keys.Control | Keys.Shift | Keys.F,
+                Keys.Control | Keys.T,
+                Keys.Control | Keys.D,
+            };
+
+            globalShortcuts = new Dictionary<Keys, Func<bool>>
+            {
+                [Keys.Escape] = () => HandleEditingEscape(),
+                [Keys.F1] = () => { EditorHelp.Show(this); return true; },
+                [Keys.F4] = () => InvokeMenuShortcut(menuMissionSettings),
+                [Keys.F5] = () => InvokeActionShortcut(runMapChecks),
+                [Keys.F6] = () => InvokeActionShortcut(runTestMission),
+                [Keys.F7] = () => InvokeMenuShortcut(menuVerifyMap),
+                [Keys.Control | Keys.D] = () =>
                 {
-                    int slot = keyData - (Keys.Control | Keys.D1);
-                    Preview.StoreBookmark(slot);
+                    if (!Preview.TerrainMode && !Preview.TileMode && Preview.SelectedIndex >= 0)
+                    {
+                        Preview.ArmDuplicate();
+                        Preview.Focus();
+                    }
                     return true;
-                }
-
-                // Jump to Bookmark (1 to 5)
-                if (keyData >= Keys.D1 && keyData <= Keys.D5)
+                },
+                [Keys.Control | Keys.T] = () => { NumericTranslateDialog(false); return true; },
+                [Keys.Control | Keys.F] = () => { OpenFindPlacedObjects(); return true; },
+                [Keys.Control | Keys.Shift | Keys.F] = () => { Preview.FitNavigation(true); return true; },
+                [Keys.Control | Keys.Z] = () => { Preview.HistoryMove(false); return true; },
+                [Keys.Control | Keys.Y] = () => { Preview.HistoryMove(true); return true; },
+                [Keys.Control | Keys.Shift | Keys.Z] = () => { Preview.HistoryMove(true); return true; },
+                [Keys.Control | Keys.N] = () =>
                 {
-                    int slot = keyData - Keys.D1;
-                    if (Preview.JumpToBookmark(slot)) return true;
-                }
-            }
+                    if (newDocument == null) return false;
+                    NewDocument();
+                    return true;
+                },
+                [Keys.Control | Keys.S] = () => InvokeDocumentShortcut(() => SaveDocument(false)),
+                [Keys.Control | Keys.Shift | Keys.S] = () => InvokeDocumentShortcut(() => SaveDocument(true)),
+                [Keys.Control | Keys.O] = () => InvokeDocumentShortcut(OpenDocument),
+            };
 
-            // Delete: remove the current selection. Guarded by Preview.Focused
-            // (not just ValueEditorHasFocus) because Delete is destructive and
-            // should not fire when a toolbar button or the object list has
-            // focus. The viewport grabs focus on any mouse-down, so clicking
-            // then pressing Delete is the natural gesture.
-            if (keyData == Keys.Delete && Preview.Focused && !ValueEditorHasFocus())
+            nonEditorShortcuts = new Dictionary<Keys, Func<bool>>
+            {
+                [Keys.Home] = () =>
+                {
+                    Preview.Pitch = 45;
+                    Preview.Heading = -90;
+                    Preview.Distance = 270 / Math.Sin(Math.PI / 4);
+                    Preview.Invalidate();
+                    return true;
+                },
+                [Keys.Control | Keys.Shift | Keys.D] = () => { TriggerDuplicateOffset(); return true; },
+                [Keys.Control | Keys.Shift | Keys.C] = () => { TriggerCopyRoute(); return true; },
+                [Keys.Control | Keys.Shift | Keys.V] = () => { TriggerPasteRoute(); return true; },
+                [Keys.Control | Keys.Shift | Keys.R] = () => { RotateRouteDialog(); return true; },
+                [Keys.Control | Keys.Alt | Keys.S] = () => { OpenScriptStudio(); return true; },
+                [Keys.Control | Keys.Shift | Keys.E] = () => { OpenScriptStudio(); return true; },
+            };
+        }
+
+        private bool InvokeMenuShortcut(ToolStripMenuItem item)
+        {
+            if (item == null) return false;
+            Validate();
+            item.PerformClick();
+            return true;
+        }
+
+        private bool InvokeActionShortcut(Action action)
+        {
+            if (action == null) return false;
+            Validate();
+            action();
+            return true;
+        }
+
+        private bool InvokeDocumentShortcut(Action action)
+        {
+            if (saveDocument == null) return false;
+            action();
+            return true;
+        }
+
+        private bool HandleBookmarkShortcut(Keys keyData)
+        {
+            if (keyData >= (Keys.Control | Keys.D1) && keyData <= (Keys.Control | Keys.D5))
+            {
+                Preview.StoreBookmark(keyData - (Keys.Control | Keys.D1));
+                return true;
+            }
+            if (keyData >= Keys.D1 && keyData <= Keys.D5)
+                return Preview.JumpToBookmark(keyData - Keys.D1);
+            return false;
+        }
+
+        private bool HandleViewportKey(Keys keyData)
+        {
+            if (!Preview.Focused) return false;
+
+            if (keyData == Keys.Delete)
             {
                 if (Preview.EditRoute && Preview.RouteWaypoint >= 0)
                     Preview.DeleteRouteWaypoint();
@@ -392,152 +474,57 @@ namespace AirstrikeStudio
                 return true;
             }
 
-            // Shortcuts that should be reserved for a focused text / numeric / ...
-            bool selectionShortcut =
-                keyData == (Keys.Control | Keys.Z)
-             || keyData == (Keys.Control | Keys.Y)
-             || keyData == (Keys.Control | Keys.Shift | Keys.Z)
-             || keyData == (Keys.Control | Keys.F)
-             || keyData == (Keys.Control | Keys.T)
-             || keyData == (Keys.Control | Keys.D);
+            if ((keyData & (Keys.Control | Keys.Alt)) != 0) return false;
 
-            if (selectionShortcut && ValueEditorHasFocus())
+            Keys baseKey = keyData & Keys.KeyCode;
+            bool shift = (keyData & Keys.Shift) != 0;
+
+            if (!Preview.PlacementPending && !Preview.TerrainMode && !Preview.TileMode && Preview.SelectedObjects.Length > 0)
+            {
+                int step = shift ? 5 : 1;
+                if (baseKey == Keys.Left)  { Preview.NudgeSelected(-step, 0); return true; }
+                if (baseKey == Keys.Right) { Preview.NudgeSelected(step, 0); return true; }
+                if (baseKey == Keys.Up)    { Preview.NudgeSelected(0, step); return true; }
+                if (baseKey == Keys.Down)  { Preview.NudgeSelected(0, -step); return true; }
+            }
+
+            double panStep = shift ? 70.0 : 28.0;
+            switch (baseKey)
+            {
+                case Keys.W: Preview.PanByPixels(0, panStep); Preview.Invalidate(); return true;
+                case Keys.S: Preview.PanByPixels(0, -panStep); Preview.Invalidate(); return true;
+                case Keys.A: Preview.PanByPixels(panStep, 0); Preview.Invalidate(); return true;
+                case Keys.D: Preview.PanByPixels(-panStep, 0); Preview.Invalidate(); return true;
+                case Keys.Q: Preview.Heading -= shift ? 15.0 : 7.5; Preview.Invalidate(); return true;
+                case Keys.E: Preview.Heading += shift ? 15.0 : 7.5; Preview.Invalidate(); return true;
+                default: return false;
+            }
+        }
+
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            EnsureShortcutTables();
+            bool editorFocused = ValueEditorHasFocus();
+
+            if (!editorFocused && HandleBookmarkShortcut(keyData))
+                return true;
+
+            if (!editorFocused && keyData == Keys.Delete && HandleViewportKey(keyData))
+                return true;
+
+            if (editorFocused && valueEditorReservedShortcuts.Contains(keyData))
                 return base.ProcessCmdKey(ref msg, keyData);
 
-            if (keyData == Keys.Escape && HandleEditingEscape())
+            if (globalShortcuts.TryGetValue(keyData, out var globalHandler) && globalHandler())
                 return true;
 
-            if (keyData == Keys.F1)
+            if (!editorFocused)
             {
-                EditorHelp.Show(this);
-                return true;
-            }
-
-            if (keyData == Keys.F4 && menuMissionSettings != null)
-            {
-                Validate();
-                menuMissionSettings.PerformClick();
-                return true;
-            }
-
-            if (keyData == Keys.F5 && runMapChecks != null)
-            {
-                Validate();
-                runMapChecks();
-                return true;
-            }
-
-            if (keyData == Keys.F6 && runTestMission != null)
-            {
-                Validate();
-                runTestMission();
-                return true;
-            }
-
-            if (keyData == Keys.F7 && menuVerifyMap != null)
-            {
-                Validate();
-                menuVerifyMap.PerformClick();
-                return true;
-            }
-
-            if (keyData == (Keys.Control | Keys.D))
-            {
-                if (!Preview.TerrainMode && !Preview.TileMode && Preview.SelectedIndex >= 0)
-                {
-                    Preview.ArmDuplicate();
-                    Preview.Focus();
-                }
-                return true;
-            }
-
-            if (keyData == (Keys.Control | Keys.T))
-            {
-                NumericTranslateDialog(false);
-                return true;
-            }
-
-            if (keyData == (Keys.Control | Keys.F))
-            {
-                Preview.FitNavigation(true);
-                return true;
-            }
-
-            if (keyData == (Keys.Control | Keys.Z)
-             || keyData == (Keys.Control | Keys.Y)
-             || keyData == (Keys.Control | Keys.Shift | Keys.Z))
-            {
-                Preview.HistoryMove(keyData != (Keys.Control | Keys.Z));
-                return true;
-            }
-
-            if (keyData == (Keys.Control | Keys.N) && newDocument != null)
-            {
-                NewDocument();
-                return true;
-            }
-
-            if (saveDocument != null)
-            {
-                if (keyData == (Keys.Control | Keys.S))
-                {
-                    SaveDocument(false);
+                if (HandleViewportKey(keyData))
                     return true;
-                }
-                if (keyData == (Keys.Control | Keys.Shift | Keys.S))
-                {
-                    SaveDocument(true);
+                if (nonEditorShortcuts.TryGetValue(keyData, out var handler) && handler())
                     return true;
-                }
-                if (keyData == (Keys.Control | Keys.O))
-                {
-                    OpenDocument();
-                    return true;
-                }
             }
-            // --- ADD THIS BLOCK ---
-            if (!ValueEditorHasFocus())
-            {
-                if (keyData == Keys.Home)
-                {
-                    Preview.Pitch = 45;
-                    Preview.Heading = -90;
-                    Preview.Distance = 270 / Math.Sin(Math.PI / 4);
-                    Preview.Invalidate();
-                    return true;
-                }
-
-                if (keyData == (Keys.Control | Keys.Shift | Keys.D))
-                {
-                    TriggerDuplicateOffset();
-                    return true;
-                }
-
-                if (keyData == (Keys.Control | Keys.Shift | Keys.C))
-                {
-                    TriggerCopyRoute();
-                    return true;
-                }
-
-                if (keyData == (Keys.Control | Keys.Shift | Keys.V))
-                {
-                    TriggerPasteRoute();
-                    return true;
-                }
-
-                if (keyData == (Keys.Control | Keys.Shift | Keys.R))
-                {
-                    RotateRouteDialog();
-                    return true;
-                }
-
-                if (keyData == (Keys.Control | Keys.Alt | Keys.S) || keyData == (Keys.Control | Keys.Shift | Keys.E))
-                {
-                    OpenScriptStudio();
-                    return true;
-                }
-            }
-            // ----------------------
 
             return base.ProcessCmdKey(ref msg, keyData);
         }
@@ -722,8 +709,10 @@ namespace AirstrikeStudio
             var report = new Button { Text = "Asset diagnostics…", AutoSize = true };
             var export = new Button { Text = "Export waypoints CSV…", AutoSize = true, Enabled = false };
             var import = new Button { Text = "Import waypoints CSV…", AutoSize = true, Enabled = false };
+            var exportHm = new Button { Text = "Export heightmap PNG…", AutoSize = true };
+            var importHm = new Button { Text = "Import heightmap PNG…", AutoSize = true };
 
-            flow.Controls.AddRange(new Control[] { folder, report, export, import });
+            flow.Controls.AddRange(new Control[] { folder, report, export, import, exportHm, importHm });
             flow.Controls.Add(new Label { Text = "Data: " + root, AutoSize = true });
 
             Action update = () =>
@@ -739,6 +728,8 @@ namespace AirstrikeStudio
 
             export.Click += (s, e) => TriggerExportRouteCsv();
             import.Click += (s, e) => TriggerImportRouteCsv();
+            exportHm.Click += (s, e) => ExportHeightmapDialog();
+            importHm.Click += (s, e) => ImportHeightmapDialog();
 
             folder.Click += (s, e) =>
             {

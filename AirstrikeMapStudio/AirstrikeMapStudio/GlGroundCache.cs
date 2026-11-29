@@ -70,7 +70,7 @@ namespace AirstrikeStudio
                 Math.Cos(a) * Math.Cos(p),
                 Math.Sin(a) * Math.Cos(p),
                 Math.Sin(p));
-            var eye = new Point3D(CenterX * 40.0, CenterY * 40.0, 0.0) + offset * Distance;
+            var eye = new Point3D(CenterX * MapWorld.TileSize, CenterY * MapWorld.TileSize, 0.0) + offset * Distance;
             var forward = -offset;
             var right = new Vector3D(-Math.Sin(a), Math.Cos(a), 0.0);
             var up = new Vector3D(

@@ -59,8 +59,8 @@ namespace AirstrikeStudio
             if (!assets.Definitions.TryGetValue(name, out var def))
                 return AircraftHeightTerrain;
 
-            // Only aircraft families are subject to these rules. A tank whose
-            // script happens to hash-match must not be pushed up to Z 100.
+            // Only aircraft and pickup/item families are subject to runtime height rules.
+            // A tank whose script happens to hash-match must not be pushed up to Z 100.
             string family = Path.GetFileName(def.Source);
             bool isAircraftFamily =
                 string.Equals(family, "helics.obj", StringComparison.OrdinalIgnoreCase) ||
@@ -70,7 +70,12 @@ namespace AirstrikeStudio
                   name.IndexOf("plane", StringComparison.OrdinalIgnoreCase) >= 0 ||
                   name.IndexOf("zepp", StringComparison.OrdinalIgnoreCase) >= 0));
 
-            if (!isAircraftFamily)
+            bool isItemFamily =
+                string.Equals(family, "items.obj", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(family, "powerups.obj", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(family, "bonuses.obj", StringComparison.OrdinalIgnoreCase);
+
+            if (!isAircraftFamily && !isItemFamily)
                 return AircraftHeightTerrain;
 
             // Effective script: the map override if present, otherwise the
@@ -78,6 +83,8 @@ namespace AirstrikeStudio
             string script = string.IsNullOrWhiteSpace(p.Script) ? def.Script : p.Script;
             if (string.IsNullOrWhiteSpace(script))
             {
+                if (isItemFamily)
+                    return AircraftHeightTerrain;
                 note += " Starting pose: world Z 100 (aircraft default; no script assigned).";
                 return AircraftHeightFlying;
             }
@@ -187,7 +194,10 @@ namespace AirstrikeStudio
 
                 // Restrict to the init routine if present so main/damage don't confuse detection.
                 string initBody = text;
-                var initMatch = Regex.Match(text, @"\binit\s*(?:\(\s*\))?\s*\{(?<body>[\s\S]*?)\r?\n\}", RegexOptions.IgnoreCase);
+                var initMatch = Regex.Match(
+                    text,
+                    @"(?:\binit\s*(?:\(\s*\))?|/\*\s*init\s*\*/)\s*\{(?<body>[\s\S]*?)\r?\n\}",
+                    RegexOptions.IgnoreCase);
                 if (initMatch.Success)
                     initBody = initMatch.Groups["body"].Value;
 
@@ -201,13 +211,18 @@ namespace AirstrikeStudio
                 }
                 if (Regex.IsMatch(initBody, @"f5\s*\[\s*2\s*\]\s*=\s*100\b", RegexOptions.IgnoreCase))
                 {
-                    note += " Starting pose: world Z 100 from script inspection; " +
-                            "flight not simulated.";
+                    note += isItemFamily
+                        ? " Floating pickup: world Z 100 from init script."
+                        : " Starting pose: world Z 100 from script inspection; flight not simulated.";
                     return AircraftHeightFlying;
                 }
             }
             catch (IOException logEx) { AppLog.Warn(logEx); }
             catch (UnauthorizedAccessException logEx) { AppLog.Warn(logEx); }
+
+            // Items without an explicit Z=100 init script (e.g. flares, shells, lights) stay on terrain.
+            if (isItemFamily)
+                return AircraftHeightTerrain;
 
             // ── 3. Filename heuristic for landed/parked scripts ───────────
             string scriptName = Path.GetFileNameWithoutExtension(script);

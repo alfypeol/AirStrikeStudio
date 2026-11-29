@@ -37,14 +37,9 @@ namespace AirstrikeStudio
         {
             var result = new List<MapIssue>();
 
-            void add(string severity, string message, int obj, int waypoint)
-            {
-                result.Add(new MapIssue(severity, message, obj, waypoint));
-            }
-
             if (map == null)
             {
-                add("Error", "No map is open.", -1, -1);
+                result.Add(new MapIssue("Error", "No map is open."));
                 return result;
             }
 
@@ -55,7 +50,7 @@ namespace AirstrikeStudio
             }
             catch (Exception ex)
             {
-                add("Error", "Map cannot be reopened safely: " + ex.Message, -1, -1);
+                result.Add(new MapIssue("Error", "Map cannot be reopened safely: " + ex.Message));
             }
 
             using (var assets = new Assets())
@@ -66,252 +61,16 @@ namespace AirstrikeStudio
                 }
                 catch (Exception ex)
                 {
-                    add("Error", "Cannot check game assets: " + ex.Message, -1, -1);
+                    result.Add(new MapIssue("Error", "Cannot check game assets: " + ex.Message));
                     return result;
                 }
 
-                // Load particle-system textures by scanning particles/**.ps.
-                // These names (PS_GUNSMOKE, PS_MISIL, ...) are referenced by
-                // .obj files' attach lines but aren't in the object definition
-                // table; they need their own lookup.
-                var particleTextures = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                string particleFolder = Path.Combine(dataFolder, "particles");
-                if (Directory.Exists(particleFolder))
-                {
-                    foreach (string ps in Directory.GetFiles(particleFolder, "*.ps", SearchOption.AllDirectories))
-                    {
-                        string text = Regex.Replace(File.ReadAllText(ps), @"//[^\r\n]*", "");
-                        foreach (Match part in Regex.Matches(text, @"(?m)^\s*([\w#.-]+)\s*\{([^{}]*)\}"))
-                            particleTextures[part.Groups[1].Value] =
-                                MissionPreset.Quoted(part.Groups[2].Value, "texture");
-                    }
-                }
-
-                // Helper: assert a file exists, throwing an error into the result.
-                void file(string relative, string label, int obj)
-                {
-                    if (string.IsNullOrEmpty(relative)) return;
-                    try
-                    {
-                        if (!File.Exists(assets.Resolve(relative)))
-                            add("Error", label + " was not found: " + relative, obj, -1);
-                    }
-                    catch (Exception ex)
-                    {
-                        add("Error", label + ": " + ex.Message, obj, -1);
-                    }
-                }
+                var particleTextures = LoadParticleTextures(dataFolder);
 
                 for (int i = 0; i < map.Objects.Count; i++)
-                {
-                    var p = map.Objects[i];
-                    int index = i; // capture for the closures below
+                    CheckObject(map, assets, particleTextures, result, i);
 
-                    // ── Structure ────────────────────────────────────────
-                    if (p.X >= map.Width || p.Y >= map.Height)
-                        add("Warning", "Spawn is outside the map grid.", i, -1);
-
-                    // ── Drop entry ───────────────────────────────────────
-                    if (p.Setting7 > map.Drops.Count)
-                    {
-                        add("Error", "Drop-item number refers to a missing table entry.", i, -1);
-                    }
-                    else if (p.Setting7 > 0 && !assets.Definitions.ContainsKey(map.Drops[p.Setting7 - 1]))
-                    {
-                        add("Warning", "Drop-item definition was not found: " + map.Drops[p.Setting7 - 1], i, -1);
-                    }
-
-                    // ── Per-object script override ───────────────────────
-                    file(p.Script, "Override script", i);
-
-                    if (p.Type >= map.Types.Count)
-                    {
-                        add("Error", "Object type refers to a missing table entry.", i, -1);
-                        continue;
-                    }
-
-                    // ── Assembly walk ────────────────────────────────────
-                    string name = map.Types[p.Type];
-                    var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                    bool anyWaypointScript = false;
-
-                    Action<string, string> checkScr = (scrPath, label) =>
-                    {
-                        if (string.IsNullOrEmpty(scrPath)) return;
-                        file(scrPath, label, index);
-                        try
-                        {
-                            string full = assets.Resolve(scrPath);
-                            if (File.Exists(full))
-                            {
-                                var scr = ScrFile.Parse(File.ReadAllBytes(full));
-                                if (scr.CallsWaypointFunctions)
-                                    anyWaypointScript = true;
-                            }
-                        }
-                        catch (Exception ex)
-                        {
-                            add("Error", label + " is not a valid RCSL .scr file (" + scrPath + "): " + ex.Message, index, -1);
-                        }
-                    };
-
-                    if (p.Script.Length > 0)
-                        checkScr(p.Script, "Override script");
-
-                    Action<string, bool> inspect = null;
-                    inspect = (type, root) =>
-                    {
-                        if (!seen.Add(type)) return;
-
-                        if (!assets.Definitions.TryGetValue(type, out var def))
-                        {
-                            // Check particle system names as a fallback.
-                            if (particleTextures.TryGetValue(type, out string texture))
-                            {
-                                file(texture, type + " particle texture", index);
-                                return;
-                            }
-
-                            add(root ? "Warning" : "Caution",
-                                "Definition was not found by the object/particle readers: " + type,
-                                index, -1);
-                            return;
-                        }
-
-                        file(def.Model, type + " model", index);
-                        file(def.Skin,  type + " skin",  index);
-
-                        // The root object's definition script is only used if
-                        // there's no map override; attachments' scripts are
-                        // always loaded.
-                        if (!root || p.Script.Length == 0)
-                            checkScr(def.Script, type + " script");
-
-                        foreach (var attachment in def.Attachments)
-                            inspect(attachment.ObjectName, false);
-                    };
-                    inspect(name, true);
-
-                    if (p.Route.Count > 0 && !anyWaypointScript)
-                    {
-                        add("Caution",
-                            "Object has " + p.Route.Count + " waypoint(s), but its .scr script does not call MoveToNextWP / lMoveToNextWP.",
-                            i, -1);
-                    }
-
-                    // ── Waypoints ────────────────────────────────────────
-                    for (int j = 0; j < p.Route.Count; j++)
-                    {
-                        var w = p.Route[j];
-
-                        if (w.X < 0 || w.Y < 0 || w.X >= map.Width || w.Y >= map.Height)
-                            add("Warning", "Waypoint " + (j + 1) + " is outside the map grid.", i, j);
-
-                        if (new[] { w.AX, w.AY, w.BX, w.BY, w.Value }
-                            .Any(v => float.IsNaN(v) || float.IsInfinity(v)))
-                        {
-                            add("Error", "Waypoint " + (j + 1) + " contains a non-finite number.", i, j);
-                        }
-                        else if (w.Value < 0)
-                        {
-                            add("Caution", "Negative waypoint wait value; behavior depends on the script.", i, j);
-                        }
-                    }
-
-                    // ── Route geometry warnings ─────────────────────────
-                    if (RouteTools.AheadOfSpawn(p))
-                        add("Caution",
-                            "Route extends ahead of spawn Y. Check encounter activation " +
-                            "in-game; this is not a proven error.", i, -1);
-
-                    if (name == "rocketlauncher_mobile_lgreen"
-                        && p.Script.Length == 0
-                        && p.Route.Count > 0
-                        && p.Link == 0)
-                    {
-                        add("Caution",
-                            "This tested launcher disables its weapons after finishing " +
-                            "a non-looping route and final wait.", i, p.Route.Count - 1);
-                    }
-                }
-
-                // ── Mission cross-references ────────────────────────────
-                try
-                {
-                    string levelsPath = Path.Combine(dataFolder, "maps", "levels.txt");
-                    if (!File.Exists(levelsPath))
-                    {
-                        add("Warning", "levels.txt is missing; mission assignment could not be checked.", -1, -1);
-                    }
-                    else
-                    {
-                        var doc = new MissionDocument(levelsPath);
-
-                        var matches = doc.Entries.Where(e =>
-                        {
-                            try
-                            {
-                                return mapPath.Length > 0
-                                    && string.Equals(
-                                        MissionSettings.FullPath(dataFolder, MissionPreset.Quoted(e.Block, "map")),
-                                        Path.GetFullPath(mapPath),
-                                        StringComparison.OrdinalIgnoreCase);
-                            }
-                            catch { return false; }
-                        }).ToList();
-
-                        if (matches.Count == 0)
-                            add("Info", "No mission currently points to this map. " +
-                                       "Assign it in Mission settings before playing.", -1, -1);
-
-                        if (matches.Count > 1)
-                            add("Warning", "Multiple missions use this map; their environments " +
-                                          "may differ. Select the intended mission in-game.", -1, -1);
-
-                        foreach (var entry in matches)
-                        {
-                            var settings = MissionSettings.Read(entry.Block);
-
-                            file(settings.WaterEnabled ? settings.WaterTexture : "",
-                                 "Mission water texture", -1);
-
-                            for (int n = 1; n <= 4; n++)
-                                file(Path.Combine(settings.TextureFolder, "texture" + n + ".tga"),
-                                     "Mission ground texture", -1);
-
-                            if (settings.MaximumHeight <= settings.MinimumHeight)
-                                add("Error", "Mission height maximum must exceed its minimum.", -1, -1);
-
-                            if (settings.FogEnabled && settings.FogEnd <= settings.FogStart)
-                                add("Error", "Mission fog end must exceed its start.", -1, -1);
-
-                            // Compare the map's stored environment profile to
-                            // the mission's. The game uses the mission's.
-                            string stored = environmentProfile ?? MissionPreset.ReadProfile(mapPath);
-                            if (stored != null)
-                            {
-                                var saved = MissionSettings.Read(stored);
-                                saved.MapFile = settings.MapFile;
-
-                                var expected = settings.Fields();
-                                var differences = saved.Fields()
-                                    .Where(kv => kv.Key != "map" && kv.Value != expected[kv.Key])
-                                    .Select(kv => kv.Key)
-                                    .ToArray();
-
-                                if (differences.Length > 0)
-                                    add("Warning",
-                                        "Saved environment profile differs from " + entry + ": " +
-                                        string.Join(", ", differences) +
-                                        ". The game uses the mission settings.", -1, -1);
-                            }
-                        }
-                    }
-                }
-                catch (Exception ex)
-                {
-                    add("Warning", "Mission settings could not be fully checked: " + ex.Message, -1, -1);
-                }
+                CheckMissionReferences(assets, dataFolder, mapPath, environmentProfile, result);
             }
 
             return result
@@ -320,6 +79,314 @@ namespace AirstrikeStudio
                             : i.Severity == "Caution" ? 2
                             : 3)
                 .ToList();
+        }
+
+        private static Dictionary<string, string> LoadParticleTextures(string dataFolder)
+        {
+            // Load particle-system textures by scanning particles/**.ps.
+            // These names (PS_GUNSMOKE, PS_MISIL, ...) are referenced by
+            // .obj files' attach lines but aren't in the object definition
+            // table; they need their own lookup.
+            var particleTextures = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            string particleFolder = Path.Combine(dataFolder, "particles");
+            if (!Directory.Exists(particleFolder))
+                return particleTextures;
+
+            foreach (string ps in Directory.GetFiles(particleFolder, "*.ps", SearchOption.AllDirectories))
+            {
+                string text = Regex.Replace(File.ReadAllText(ps), @"//[^\r\n]*", "");
+                foreach (Match part in Regex.Matches(text, @"(?m)^\s*([\w#.-]+)\s*\{([^{}]*)\}"))
+                {
+                    particleTextures[part.Groups[1].Value] =
+                        MissionPreset.Quoted(part.Groups[2].Value, "texture");
+                }
+            }
+
+            return particleTextures;
+        }
+
+        private static void CheckFileExists(
+            Assets assets, List<MapIssue> result, string relative, string label, int obj)
+        {
+            if (string.IsNullOrEmpty(relative)) return;
+            try
+            {
+                if (!File.Exists(assets.Resolve(relative)))
+                    result.Add(new MapIssue("Error", label + " was not found: " + relative, obj));
+            }
+            catch (Exception ex)
+            {
+                result.Add(new MapIssue("Error", label + ": " + ex.Message, obj));
+            }
+        }
+
+        private static void CheckObject(
+            Map map,
+            Assets assets,
+            Dictionary<string, string> particleTextures,
+            List<MapIssue> result,
+            int index)
+        {
+            var p = map.Objects[index];
+
+            // ── Structure ────────────────────────────────────────
+            if (p.X >= map.Width || p.Y >= map.Height)
+                result.Add(new MapIssue("Warning", "Spawn is outside the map grid.", index));
+
+            // ── Drop entry ───────────────────────────────────────
+            if (p.Setting7 > map.Drops.Count)
+            {
+                result.Add(new MapIssue("Error", "Drop-item number refers to a missing table entry.", index));
+            }
+            else if (p.Setting7 > 0 && !assets.Definitions.ContainsKey(map.Drops[p.Setting7 - 1]))
+            {
+                result.Add(new MapIssue(
+                    "Warning", "Drop-item definition was not found: " + map.Drops[p.Setting7 - 1], index));
+            }
+
+            // ── Per-object script override ───────────────────────
+            CheckFileExists(assets, result, p.Script, "Override script", index);
+
+            if (p.Type >= map.Types.Count)
+            {
+                result.Add(new MapIssue("Error", "Object type refers to a missing table entry.", index));
+                return;
+            }
+
+            string name = map.Types[p.Type];
+            CheckObjectAssembly(assets, particleTextures, result, index, p, name);
+            CheckWaypointsAndRoute(map, result, index, p, name);
+        }
+
+        private static void CheckObjectAssembly(
+            Assets assets,
+            Dictionary<string, string> particleTextures,
+            List<MapIssue> result,
+            int index,
+            Placement p,
+            string name)
+        {
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            bool anyWaypointScript = false;
+
+            void checkScr(string scrPath, string label)
+            {
+                if (string.IsNullOrEmpty(scrPath)) return;
+                CheckFileExists(assets, result, scrPath, label, index);
+                try
+                {
+                    string full = assets.Resolve(scrPath);
+                    if (File.Exists(full))
+                    {
+                        var scr = ScrFile.Parse(File.ReadAllBytes(full));
+                        if (scr.CallsWaypointFunctions)
+                            anyWaypointScript = true;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    result.Add(new MapIssue(
+                        "Error", label + " is not a valid RCSL .scr file (" + scrPath + "): " + ex.Message, index));
+                }
+            }
+
+            if (p.Script.Length > 0)
+                checkScr(p.Script, "Override script");
+
+            void inspect(string type, bool root)
+            {
+                if (!seen.Add(type)) return;
+
+                if (!assets.Definitions.TryGetValue(type, out var def))
+                {
+                    if (particleTextures.TryGetValue(type, out string texture))
+                    {
+                        CheckFileExists(assets, result, texture, type + " particle texture", index);
+                        return;
+                    }
+
+                    result.Add(new MapIssue(
+                        root ? "Warning" : "Caution",
+                        "Definition was not found by the object/particle readers: " + type,
+                        index));
+                    return;
+                }
+
+                CheckFileExists(assets, result, def.Model, type + " model", index);
+                CheckFileExists(assets, result, def.Skin,  type + " skin",  index);
+
+                // The root object's definition script is only used if
+                // there's no map override; attachments' scripts are
+                // always loaded.
+                if (!root || p.Script.Length == 0)
+                    checkScr(def.Script, type + " script");
+
+                foreach (var attachment in def.Attachments)
+                    inspect(attachment.ObjectName, false);
+            }
+
+            inspect(name, true);
+
+            if (p.Route.Count > 0 && !anyWaypointScript)
+            {
+                result.Add(new MapIssue(
+                    "Caution",
+                    "Object has " + p.Route.Count + " waypoint(s), but its .scr script does not call MoveToNextWP / lMoveToNextWP.",
+                    index));
+            }
+        }
+
+        private static void CheckWaypointsAndRoute(
+            Map map, List<MapIssue> result, int index, Placement p, string name)
+        {
+            for (int j = 0; j < p.Route.Count; j++)
+            {
+                var w = p.Route[j];
+
+                if (w.X < 0 || w.Y < 0 || w.X >= map.Width || w.Y >= map.Height)
+                    result.Add(new MapIssue("Warning", "Waypoint " + (j + 1) + " is outside the map grid.", index, j));
+
+                if (float.IsNaN(w.AX) || float.IsInfinity(w.AX)
+                    || float.IsNaN(w.AY) || float.IsInfinity(w.AY)
+                    || float.IsNaN(w.BX) || float.IsInfinity(w.BX)
+                    || float.IsNaN(w.BY) || float.IsInfinity(w.BY)
+                    || float.IsNaN(w.Value) || float.IsInfinity(w.Value))
+                {
+                    result.Add(new MapIssue("Error", "Waypoint " + (j + 1) + " contains a non-finite number.", index, j));
+                }
+                else if (w.Value < 0)
+                {
+                    result.Add(new MapIssue("Caution", "Negative waypoint wait value; behavior depends on the script.", index, j));
+                }
+            }
+
+            if (RouteTools.AheadOfSpawn(p))
+            {
+                result.Add(new MapIssue(
+                    "Caution",
+                    "Route extends ahead of spawn Y. Check encounter activation " +
+                    "in-game; this is not a proven error.",
+                    index));
+            }
+
+            if (name == "rocketlauncher_mobile_lgreen"
+                && p.Script.Length == 0
+                && p.Route.Count > 0
+                && p.Link == 0)
+            {
+                result.Add(new MapIssue(
+                    "Caution",
+                    "This tested launcher disables its weapons after finishing " +
+                    "a non-looping route and final wait.",
+                    index, p.Route.Count - 1));
+            }
+        }
+
+        private static void CheckMissionReferences(
+            Assets assets,
+            string dataFolder,
+            string mapPath,
+            string environmentProfile,
+            List<MapIssue> result)
+        {
+            try
+            {
+                string levelsPath = Path.Combine(dataFolder, "maps", "levels.txt");
+                if (!File.Exists(levelsPath))
+                {
+                    result.Add(new MapIssue("Warning", "levels.txt is missing; mission assignment could not be checked."));
+                    return;
+                }
+
+                var doc = new MissionDocument(levelsPath);
+                var matches = doc.Entries.Where(e =>
+                {
+                    try
+                    {
+                        return mapPath.Length > 0
+                            && string.Equals(
+                                MissionSettings.FullPath(dataFolder, MissionPreset.Quoted(e.Block, "map")),
+                                Path.GetFullPath(mapPath),
+                                StringComparison.OrdinalIgnoreCase);
+                    }
+                    catch (Exception logEx)
+                    {
+                        AppLog.Warn(logEx);
+                        return false;
+                    }
+                }).ToList();
+
+                if (matches.Count == 0)
+                {
+                    result.Add(new MapIssue(
+                        "Info",
+                        "No mission currently points to this map. " +
+                        "Assign it in Mission settings before playing."));
+                }
+
+                if (matches.Count > 1)
+                {
+                    result.Add(new MapIssue(
+                        "Warning",
+                        "Multiple missions use this map; their environments " +
+                        "may differ. Select the intended mission in-game."));
+                }
+
+                foreach (var entry in matches)
+                    CheckMissionEntry(assets, mapPath, environmentProfile, entry, result);
+            }
+            catch (Exception ex)
+            {
+                result.Add(new MapIssue("Warning", "Mission settings could not be fully checked: " + ex.Message));
+            }
+        }
+
+        private static void CheckMissionEntry(
+            Assets assets,
+            string mapPath,
+            string environmentProfile,
+            MissionEntry entry,
+            List<MapIssue> result)
+        {
+            var settings = MissionSettings.Read(entry.Block);
+
+            CheckFileExists(assets, result, settings.WaterEnabled ? settings.WaterTexture : "", "Mission water texture", -1);
+
+            for (int n = 1; n <= 4; n++)
+            {
+                CheckFileExists(
+                    assets, result,
+                    Path.Combine(settings.TextureFolder, "texture" + n + ".tga"),
+                    "Mission ground texture", -1);
+            }
+
+            if (settings.MaximumHeight <= settings.MinimumHeight)
+                result.Add(new MapIssue("Error", "Mission height maximum must exceed its minimum."));
+
+            if (settings.FogEnabled && settings.FogEnd <= settings.FogStart)
+                result.Add(new MapIssue("Error", "Mission fog end must exceed its start."));
+
+            // Compare the map's stored environment profile to the mission's. The game uses the mission's.
+            string stored = environmentProfile ?? MissionPreset.ReadProfile(mapPath);
+            if (stored == null) return;
+
+            var saved = MissionSettings.Read(stored);
+            saved.MapFile = settings.MapFile;
+
+            var expected = settings.Fields();
+            var differences = saved.Fields()
+                .Where(kv => kv.Key != "map" && kv.Value != expected[kv.Key])
+                .Select(kv => kv.Key)
+                .ToArray();
+
+            if (differences.Length > 0)
+            {
+                result.Add(new MapIssue(
+                    "Warning",
+                    "Saved environment profile differs from " + entry + ": " +
+                    string.Join(", ", differences) +
+                    ". The game uses the mission settings."));
+            }
         }
     }
 

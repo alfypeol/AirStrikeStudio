@@ -102,7 +102,7 @@ namespace AirstrikeStudio
                 Math.Sin(a) * Math.Cos(p),
                 Math.Sin(p));
 
-            var origin = new Point3D(centerX * 40, centerY * 40, 0) + offset * distance;
+            var origin = new Point3D(centerX * MapWorld.TileSize, centerY * MapWorld.TileSize, 0) + offset * distance;
 
             var right = new Vector3D(-Math.Sin(a), Math.Cos(a), 0);
             var up    = new Vector3D(

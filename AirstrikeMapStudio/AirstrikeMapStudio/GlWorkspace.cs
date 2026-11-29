@@ -24,6 +24,23 @@ namespace AirstrikeStudio
         private Button headerModelBtn;
         private CheckBox toolbarGizmoCheck;
         private CheckBox toolbarGridSnapCheck;
+        private Label modeBadge;
+        private Label cursorCoordLabel;
+        private Timer toastTimer;
+        private string activeToastText;
+        private TableLayoutPanel workspaceStatusStrip;
+        private ToolTip ribbonToolTip;
+
+        private void SetRibbonTip(Control control, string tip)
+        {
+            if (control == null || string.IsNullOrEmpty(tip)) return;
+            if (ribbonToolTip == null)
+            {
+                ribbonToolTip = new ToolTip { InitialDelay = 350, ReshowDelay = 150, AutoPopDelay = 7000 };
+                Disposed += (s, e) => ribbonToolTip?.Dispose();
+            }
+            ribbonToolTip.SetToolTip(control, tip);
+        }
 
         /// <summary>
         /// Rebuilds the 3D workspace layout: removes the flat toolbar,
@@ -34,106 +51,18 @@ namespace AirstrikeStudio
         {
             SuspendLayout();
 
-            // Detach the controls from the old toolbar so they can be
-            // reparented into the new tabs.
-            var tools = new Control[oldBar.Controls.Count];
-            oldBar.Controls.CopyTo(tools, 0);
-            Controls.Remove(oldBar);
-
-            var tabs = new TabControl { Dock = DockStyle.Top, Height = 100 };
+            var tabs = new TabControl { Dock = DockStyle.Top, Height = 74 };
             var editing = new TabPage("Objects & selection");
             var viewing = new TabPage("View & camera");
             tabs.TabPages.Add(editing);
             documentTabs = tabs;
 
-            var editFlow = new FlowLayoutPanel
-            {
-                Dock = DockStyle.Fill,
-                AutoScroll = true,
-                Padding = new Padding(5),
-            };
-            var viewFlow = new FlowLayoutPanel
-            {
-                Dock = DockStyle.Fill,
-                AutoScroll = true,
-                Padding = new Padding(5),
-            };
+            var editFlow = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(4, 3, 4, 2) };
+            var viewFlow = new FlowLayoutPanel { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(4, 3, 4, 2) };
             editing.Controls.Add(editFlow);
             viewing.Controls.Add(viewFlow);
 
-            // Copy each old-toolbar control into either editFlow or viewFlow.
-            // The pivot is the "Center X / Y" label (start of camera controls).
-            // Some specific controls are pinned to viewFlow regardless.
-            bool camera = false;
-            foreach (var c in tools)
-            {
-                if (c is Label && c.Text == "Center X / Y") camera = true;
-
-                bool view = c.Text == "Mission fog"
-                         || c.Text == "Route"
-                         || camera;
-
-                c.Margin = new Padding(4, 3, 4, 3);
-                (view ? viewFlow : editFlow).Controls.Add(c);
-            }
-            oldBar.Dispose();
-
-            var helpButton = new Button { Text = "Help (F1)", AutoSize = true };
-            helpButton.Click += (s, e) => EditorHelp.Show(this);
-            viewFlow.Controls.Add(helpButton);
-            SetupNavigation(viewFlow);
-            SetupPrecisionTools(editFlow);
-            SetupArrangementTools(editFlow);
-
-            var shared = new Button { Text = "Shared settings…", AutoSize = true, Enabled = false };
-            shared.Click += (s, e) => EditSharedSettings();
-            Preview.SelectionChanged += (s, e) =>
-                shared.Enabled = Preview.SelectedObjects.Length > 1 && !Preview.PlacementPending;
-            editFlow.Controls.Add(shared);
-
-            // ── Add duplicate and route buttons ──
-            var instantClone = new Button { Text = "Clone +2,+2", AutoSize = true, Enabled = false };
-            instantClone.Click += (s, e) => TriggerDuplicateOffset();
-            Preview.SelectionChanged += (s, e) =>
-                instantClone.Enabled = Preview.SelectedObjects.Length > 0 && !Preview.PlacementPending;
-            editFlow.Controls.Add(instantClone);
-
-            var copyRoute = new Button { Text = "Copy Route", AutoSize = true, Enabled = false };
-            copyRoute.Click += (s, e) => TriggerCopyRoute();
-            Preview.SelectionChanged += (s, e) => {
-                var draft = Preview.SelectedDraft();
-                copyRoute.Enabled = Preview.SelectedObjects.Length == 1 && draft != null && draft.Route.Count > 0;
-            };
-            editFlow.Controls.Add(copyRoute);
-
-            var pasteRoute = new Button { Text = "Paste Route", AutoSize = true, Enabled = false };
-            pasteRoute.Click += (s, e) => TriggerPasteRoute();
-            Preview.SelectionChanged += (s, e) =>
-                pasteRoute.Enabled = Preview.SelectedObjects.Length == 1 && !Preview.PlacementPending;
-            editFlow.Controls.Add(pasteRoute);
-
-            var rotateRoute = new Button { Text = "Rotate route…", AutoSize = true, Enabled = false };
-            rotateRoute.Click += (s, e) => RotateRouteDialog();
-            Preview.SelectionChanged += (s, e) =>
-                rotateRoute.Enabled = Preview.HasRoutableSelection() && !Preview.PlacementPending;
-            editFlow.Controls.Add(rotateRoute);
-
-            var groupRotate = new Button { Text = "Rotate group…", AutoSize = true, Enabled = false };
-            groupRotate.Click += (s, e) => RotateGroupDialog();
-            Preview.SelectionChanged += (s, e) =>
-                groupRotate.Enabled = Preview.SelectedObjects.Length > 1 && !Preview.PlacementPending;
-            editFlow.Controls.Add(groupRotate);
-
-            var boxMode = new CheckBox { Text = "Box select", AutoSize = true };
-            RegisterEditingCheck(boxMode, EditingMode.Box);
-            editFlow.Controls.Add(boxMode);
-
-            editFlow.Controls.Add(new Label
-            {
-                Text = "Ctrl: toggle group • Alt-click: overlapping objects • Use Delete / Ctrl+D to delete / duplicate",
-                AutoSize = true,
-                Padding = new Padding(0, 6, 0, 0),
-            });
+            PopulateEditingAndViewingFlows(oldBar, editFlow, viewFlow);
 
             OrganizeEditingTools(tabs, editFlow);
             SetupSculptTab(tabs);
@@ -157,14 +86,204 @@ namespace AirstrikeStudio
             inspector.Dock = DockStyle.Fill;
             workspace.Panel2.Controls.Add(inspector);
             SetupObjectBrowser(workspace.Panel2, inspector);
+            BuildInspectorPanel(inspector);
 
-            // Move the waypoint panel out of the inspector and into the
-            // bottom half of a nested horizontal splitter, so the property
-            // grid and the waypoint list share the right sidebar.
+            Controls.Clear();
+            BuildMainMenu();
+
+            var layout = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                ColumnCount = 1,
+                RowCount = 4,
+                Margin = Padding.Empty,
+                Padding = Padding.Empty,
+            };
+            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 0));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 74));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 26));
+
+            tabs.Dock = DockStyle.Fill;
+            tabs.Margin = workspace.Margin = Padding.Empty;
+
+            documentPanel = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                ColumnCount = 1,
+                RowCount = 1,
+                Margin = Padding.Empty,
+                Visible = true,
+            };
+            documentBar = new FlowLayoutPanel { Dock = DockStyle.Fill, Visible = true };
+            documentPanel.Controls.Add(documentBar, 0, 0);
+
+            var statusStrip = BuildWorkspaceStatusStrip();
+
+            layout.Controls.Add(documentPanel, 0, 0);
+            layout.Controls.Add(tabs, 0, 1);
+            layout.Controls.Add(workspace, 0, 2);
+            layout.Controls.Add(statusStrip, 0, 3);
+
+            Controls.Add(layout);
+            Controls.Add(mainMenuBar);
+            AdaptToolbarHeight(layout, tabs);
+
+            MinimumSize = new Size(800, 600);
+            ResumeLayout(true);
+        }
+
+        private void PopulateEditingAndViewingFlows(FlowLayoutPanel oldBar, FlowLayoutPanel editFlow, FlowLayoutPanel viewFlow)
+        {
+            var tools = new Control[oldBar.Controls.Count];
+            oldBar.Controls.CopyTo(tools, 0);
+            Controls.Remove(oldBar);
+
+            bool camera = false;
+            foreach (var c in tools)
+            {
+                if (c is Label && c.Text == "Center X / Y") camera = true;
+                bool view = c.Text == "Mission fog" || c.Text == "Route" || camera;
+                c.Margin = new Padding(4, 3, 4, 3);
+                (view ? viewFlow : editFlow).Controls.Add(c);
+            }
+            oldBar.Dispose();
+
+            var helpButton = new Button { Text = "Help (F1)", AutoSize = true };
+            helpButton.Click += (s, e) => EditorHelp.Show(this);
+            viewFlow.Controls.Add(helpButton);
+            SetupNavigation(viewFlow);
+            SetupPrecisionTools(editFlow);
+            SetupArrangementTools(editFlow);
+
+            var shared = new Button { Text = "Shared settings…", AutoSize = true, Enabled = false };
+            shared.Click += (s, e) => EditSharedSettings();
+            Preview.SelectionChanged += (s, e) => shared.Enabled = Preview.SelectedObjects.Length > 1 && !Preview.PlacementPending;
+            editFlow.Controls.Add(shared);
+
+            var instantClone = new Button { Text = "Clone +2,+2", AutoSize = true, Enabled = false };
+            instantClone.Click += (s, e) => TriggerDuplicateOffset();
+            Preview.SelectionChanged += (s, e) => instantClone.Enabled = Preview.SelectedObjects.Length > 0 && !Preview.PlacementPending;
+            editFlow.Controls.Add(instantClone);
+
+            var copyRoute = new Button { Text = "Copy Route", AutoSize = true, Enabled = false };
+            copyRoute.Click += (s, e) => TriggerCopyRoute();
+            Preview.SelectionChanged += (s, e) =>
+            {
+                var draft = Preview.SelectedDraft();
+                copyRoute.Enabled = Preview.SelectedObjects.Length == 1 && draft != null && draft.Route.Count > 0;
+            };
+            editFlow.Controls.Add(copyRoute);
+
+            var pasteRoute = new Button { Text = "Paste Route", AutoSize = true, Enabled = false };
+            pasteRoute.Click += (s, e) => TriggerPasteRoute();
+            Preview.SelectionChanged += (s, e) => pasteRoute.Enabled = Preview.SelectedObjects.Length == 1 && !Preview.PlacementPending;
+            editFlow.Controls.Add(pasteRoute);
+
+            var rotateRoute = new Button { Text = "Rotate route…", AutoSize = true, Enabled = false };
+            rotateRoute.Click += (s, e) => RotateRouteDialog();
+            Preview.SelectionChanged += (s, e) => rotateRoute.Enabled = Preview.HasRoutableSelection() && !Preview.PlacementPending;
+            editFlow.Controls.Add(rotateRoute);
+
+            var groupRotate = new Button { Text = "Rotate group…", AutoSize = true, Enabled = false };
+            groupRotate.Click += (s, e) => RotateGroupDialog();
+            Preview.SelectionChanged += (s, e) => groupRotate.Enabled = Preview.SelectedObjects.Length > 1 && !Preview.PlacementPending;
+            editFlow.Controls.Add(groupRotate);
+
+            var boxMode = new CheckBox { Text = "Box select", AutoSize = true };
+            RegisterEditingCheck(boxMode, EditingMode.Box);
+            editFlow.Controls.Add(boxMode);
+
+            editFlow.Controls.Add(new Label
+            {
+                Text = "Ctrl: toggle group • Alt-click: overlapping objects • Use Delete / Ctrl+D to delete / duplicate",
+                AutoSize = true,
+                Padding = new Padding(0, 6, 0, 0),
+            });
+        }
+
+        private void BuildInspectorPanel(Panel inspector)
+        {
             var routePanel = (Panel)routeList.Parent;
             inspector.Controls.Clear();
 
-            // Compact 2-line selection header
+            var selectionHeader = BuildSelectionHeader();
+            var details = new SplitContainer
+            {
+                Dock = DockStyle.Fill,
+                Orientation = Orientation.Horizontal,
+                Size = new Size(360, Math.Max(340, ClientSize.Height - 270)),
+                SplitterWidth = 7,
+                FixedPanel = FixedPanel.Panel2,
+                Panel1MinSize = 80,
+                Panel2MinSize = 120,
+            };
+            inspectorDetailsSplit = details;
+
+            routeBanner = new Panel
+            {
+                Dock = DockStyle.Bottom,
+                Height = 30,
+                Padding = new Padding(4, 2, 4, 2),
+                BackColor = Color.FromArgb(240, 244, 250),
+                Visible = false,
+            };
+            routeBannerAddBtn = new Button
+            {
+                Dock = DockStyle.Fill,
+                Text = "＋ Add Waypoint Route",
+                Font = EditorTheme.UiCaptionBold,
+                ForeColor = Color.FromArgb(30, 80, 160),
+                Cursor = Cursors.Hand,
+                FlatStyle = FlatStyle.System,
+            };
+            routeBannerAddBtn.Click += (s, e) =>
+            {
+                if (Preview.SelectedIndex < 0) return;
+                userForcedRouteCollapse = false;
+                var draft = Preview.SelectedDraft();
+                if (draft.Route == null || draft.Route.Count == 0)
+                    Preview.AddRouteWaypoint();
+                SetWaypointPanelCollapsed(false);
+            };
+            routeBanner.Controls.Add(routeBannerAddBtn);
+
+            details.Panel1.Controls.Add(routeBanner);
+            details.Panel1.Controls.Add(objectProperties);
+            routeBanner.SendToBack();
+            routePanel.Dock = DockStyle.Fill;
+            details.Panel2.Controls.Add(routePanel);
+
+            details.SizeChanged += (s, e) =>
+            {
+                if (details.Panel2Collapsed) return;
+                int totalHeight = details.Height;
+                if (totalHeight <= details.Panel1MinSize + details.Panel2MinSize) return;
+                int desired = Math.Max(details.Panel1MinSize, totalHeight - 200);
+                int maxAllowed = totalHeight - details.Panel2MinSize;
+                if (desired > details.Panel1MinSize && desired < maxAllowed)
+                    details.SplitterDistance = desired;
+            };
+
+            inspector.Controls.Add(selectionHeader);
+            inspector.Controls.Add(details);
+            selectionHeader.SendToBack();
+
+            Preview.SelectionChanged += (s, e) =>
+            {
+                if (Preview.SelectedIndex != lastInspectedIndex || Preview.SelectedObjects.Length > 1)
+                {
+                    userForcedRouteCollapse = false;
+                    lastInspectedIndex = Preview.SelectedIndex;
+                }
+                UpdateAdaptiveInspector();
+            };
+            UpdateAdaptiveInspector();
+        }
+
+        private TableLayoutPanel BuildSelectionHeader()
+        {
             var selectionHeader = new TableLayoutPanel
             {
                 Dock = DockStyle.Top,
@@ -183,7 +302,7 @@ namespace AirstrikeStudio
             selectionHeaderTitle = new Label
             {
                 Dock = DockStyle.Fill,
-                Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+                Font = EditorTheme.UiMediumBold,
                 AutoEllipsis = true,
                 TextAlign = ContentAlignment.MiddleLeft,
                 Text = "No Selection",
@@ -198,18 +317,18 @@ namespace AirstrikeStudio
                 Padding = Padding.Empty,
                 FlowDirection = FlowDirection.LeftToRight,
             };
-            headerDupBtn = new Button { Text = "Clone", AutoSize = true, MinimumSize = new Size(54, 25), Margin = new Padding(1), Font = new Font("Segoe UI", 8.25f), Enabled = false };
-            headerDelBtn = new Button { Text = "Del", AutoSize = true, MinimumSize = new Size(40, 25), Margin = new Padding(1), Font = new Font("Segoe UI", 8.25f), Enabled = false };
-            headerDeselBtn = new Button { Text = "✕", Width = 28, Height = 25, Margin = new Padding(1), Font = new Font("Segoe UI", 8.25f, FontStyle.Bold), Enabled = false };
-
+            headerDupBtn = new Button { Text = "Clone", AutoSize = true, MinimumSize = new Size(54, 25), Margin = new Padding(1), Font = EditorTheme.Font("Segoe UI", 8.25f), Enabled = false };
+            headerDelBtn = new Button { Text = "Del", AutoSize = true, MinimumSize = new Size(40, 25), Margin = new Padding(1), Font = EditorTheme.Font("Segoe UI", 8.25f), Enabled = false };
+            headerDeselBtn = new Button { Text = "✕", Width = 28, Height = 25, Margin = new Padding(1), Font = EditorTheme.Font("Segoe UI", 8.25f, FontStyle.Bold), Enabled = false };
+            SetRibbonTip(headerDupBtn, "Duplicate selected object(s) (Ctrl+D)");
+            SetRibbonTip(headerDelBtn, "Delete selected object(s) (Delete)");
+            SetRibbonTip(headerDeselBtn, "Clear selection (Esc)");
             row0Tools.Controls.AddRange(new Control[] { headerDupBtn, headerDelBtn, headerDeselBtn });
-            selectionHeader.Controls.Add(selectionHeaderTitle, 0, 0);
-            selectionHeader.Controls.Add(row0Tools, 1, 0);
 
             selectionHeaderSub = new Label
             {
                 Dock = DockStyle.Fill,
-                Font = new Font("Segoe UI", 8f),
+                Font = EditorTheme.UiSmall,
                 ForeColor = SystemColors.GrayText,
                 AutoEllipsis = true,
                 TextAlign = ContentAlignment.MiddleLeft,
@@ -225,10 +344,12 @@ namespace AirstrikeStudio
                 Padding = Padding.Empty,
                 FlowDirection = FlowDirection.LeftToRight,
             };
-            headerScriptBtn = new Button { Text = "Script…", AutoSize = true, MinimumSize = new Size(58, 24), Margin = new Padding(1), Font = new Font("Segoe UI", 8f), Enabled = false };
-            headerModelBtn = new Button { Text = "Model…", AutoSize = true, MinimumSize = new Size(58, 24), Margin = new Padding(1), Font = new Font("Segoe UI", 8f), Enabled = false };
-
+            headerScriptBtn = new Button { Text = "Script…", AutoSize = true, MinimumSize = new Size(58, 24), Margin = new Padding(1), Font = EditorTheme.UiSmall, Enabled = false };
+            headerModelBtn = new Button { Text = "Model…", AutoSize = true, MinimumSize = new Size(58, 24), Margin = new Padding(1), Font = EditorTheme.UiSmall, Enabled = false };
             row1Tools.Controls.AddRange(new Control[] { headerScriptBtn, headerModelBtn });
+
+            selectionHeader.Controls.Add(selectionHeaderTitle, 0, 0);
+            selectionHeader.Controls.Add(row0Tools, 1, 0);
             selectionHeader.Controls.Add(selectionHeaderSub, 0, 1);
             selectionHeader.Controls.Add(row1Tools, 1, 1);
 
@@ -238,6 +359,7 @@ namespace AirstrikeStudio
             tip.SetToolTip(headerDeselBtn, "Deselect or cancel current placement (Esc)");
             tip.SetToolTip(headerScriptBtn, "Open script and definition inspector");
             tip.SetToolTip(headerModelBtn, "Open object model in AS3DModelTool");
+            Disposed += (s, e) => tip.Dispose();
 
             headerDupBtn.Click += (s, e) => { Preview.ArmDuplicate(); Preview.Focus(); };
             headerDelBtn.Click += (s, e) => Preview.DeleteSelected();
@@ -250,165 +372,250 @@ namespace AirstrikeStudio
             headerScriptBtn.Click += (s, e) => OpenScriptInspector();
             headerModelBtn.Click += (s, e) => LaunchModelTool();
 
-            var details = new SplitContainer
-            {
-                Dock = DockStyle.Fill,
-                Orientation = Orientation.Horizontal,
-                Size = new Size(360, Math.Max(340, ClientSize.Height - 270)),
-                SplitterWidth = 7,
-                FixedPanel = FixedPanel.Panel2,
-            };
-            details.Panel1MinSize = 80;
-            details.Panel2MinSize = 120;
-            inspectorDetailsSplit = details;
+            return selectionHeader;
+        }
 
-            routeBanner = new Panel
-            {
-                Dock = DockStyle.Bottom,
-                Height = 30,
-                Padding = new Padding(4, 2, 4, 2),
-                BackColor = Color.FromArgb(240, 244, 250),
-                Visible = false,
-            };
-            routeBannerAddBtn = new Button
-            {
-                Dock = DockStyle.Fill,
-                Text = "＋ Add Waypoint Route",
-                Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(30, 80, 160),
-                Cursor = Cursors.Hand,
-                FlatStyle = FlatStyle.System,
-            };
-            routeBannerAddBtn.Click += (s, e) =>
-            {
-                if (Preview.SelectedIndex < 0) return;
-                userForcedRouteCollapse = false;
-                var draft = Preview.SelectedDraft();
-                if (draft.Route == null || draft.Route.Count == 0)
-                {
-                    Preview.AddRouteWaypoint();
-                }
-                SetWaypointPanelCollapsed(false);
-            };
-            routeBanner.Controls.Add(routeBannerAddBtn);
-
-            details.Panel1.Controls.Add(routeBanner);
-            details.Panel1.Controls.Add(objectProperties);
-            routeBanner.SendToBack();
-            routePanel.Dock = DockStyle.Fill;
-            details.Panel2.Controls.Add(routePanel);
-
-            details.SizeChanged += (s, e) =>
-            {
-                if (!details.Panel2Collapsed)
-                {
-                    int totalHeight = details.Height;
-                    int minP1 = details.Panel1MinSize;
-                    int minP2 = details.Panel2MinSize;
-                    if (totalHeight > minP1 + minP2)
-                    {
-                        int desired = Math.Max(minP1, totalHeight - 200);
-                        int maxAllowed = totalHeight - minP2;
-                        if (desired > minP1 && desired < maxAllowed)
-                            details.SplitterDistance = desired;
-                    }
-                }
-            };
-
-            inspector.Controls.Add(selectionHeader);
-            inspector.Controls.Add(details);
-            selectionHeader.SendToBack();
-
-            Preview.SelectionChanged += (s, e) =>
-            {
-                if (Preview.SelectedIndex != lastInspectedIndex || Preview.SelectedObjects.Length > 1)
-                {
-                    userForcedRouteCollapse = false;
-                    lastInspectedIndex = Preview.SelectedIndex;
-                }
-                UpdateAdaptiveInspector();
-            };
-            UpdateAdaptiveInspector();
-
-            Controls.Clear();
-
-            BuildMainMenu();
-
-            var layout = new TableLayoutPanel
-            {
-                Dock = DockStyle.Fill,
-                ColumnCount = 1,
-                RowCount = 4,
-                Margin = Padding.Empty,
-                Padding = Padding.Empty,
-            };
-            layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 0));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 100));
-            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 26));
-
-            tabs.Dock = DockStyle.Fill;
-            tabs.Margin = workspace.Margin = Padding.Empty;
-
-            documentPanel = new TableLayoutPanel
-            {
-                Dock = DockStyle.Fill,
-                ColumnCount = 1,
-                RowCount = 1,
-                Margin = Padding.Empty,
-                Visible = true,
-            };
-
-            documentBar = new FlowLayoutPanel
-            {
-                Dock = DockStyle.Fill,
-                Visible = true,
-            };
-            documentPanel.Controls.Add(documentBar, 0, 0);
-
+        private TableLayoutPanel BuildWorkspaceStatusStrip()
+        {
             var statusStrip = new TableLayoutPanel
             {
                 Dock = DockStyle.Fill,
-                ColumnCount = 2,
+                ColumnCount = 4,
                 RowCount = 1,
                 Margin = Padding.Empty,
-                Padding = new Padding(8, 2, 8, 2),
+                Padding = new Padding(6, 2, 8, 2),
                 BackColor = Color.FromArgb(243, 244, 246),
             };
-            statusStrip.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 55));
-            statusStrip.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 45));
+            statusStrip.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            statusStrip.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+            statusStrip.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            statusStrip.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 50));
+            workspaceStatusStrip = statusStrip;
 
-            status.Font = new Font("Segoe UI", 8.5f);
+            modeBadge = new Label
+            {
+                AutoSize = true,
+                Font = EditorTheme.UiSmallBold,
+                TextAlign = ContentAlignment.MiddleCenter,
+                Padding = new Padding(6, 2, 6, 2),
+                Margin = new Padding(0, 1, 8, 1),
+                BackColor = Color.FromArgb(219, 234, 254),
+                ForeColor = Color.FromArgb(30, 64, 175),
+                Text = "SELECT",
+            };
+
+            status.Font = EditorTheme.UiCaption;
             status.TextAlign = ContentAlignment.MiddleLeft;
             status.AutoEllipsis = true;
             status.Dock = DockStyle.Fill;
             status.Margin = Padding.Empty;
+
+            cursorCoordLabel = new Label
+            {
+                AutoSize = true,
+                MinimumSize = new Size(155, 0),
+                Font = EditorTheme.MonoSmall,
+                ForeColor = Color.FromArgb(71, 85, 105),
+                TextAlign = ContentAlignment.MiddleCenter,
+                Padding = new Padding(6, 2, 6, 0),
+                Margin = new Padding(4, 0, 4, 0),
+                Text = "Grid: —",
+            };
 
             documentStatus = new Label
             {
                 Dock = DockStyle.Fill,
                 AutoEllipsis = true,
                 TextAlign = ContentAlignment.MiddleRight,
-                Font = new Font("Segoe UI", 8.5f),
+                Font = EditorTheme.UiCaption,
                 ForeColor = Color.FromArgb(71, 85, 105),
                 Margin = Padding.Empty,
             };
 
-            statusStrip.Controls.Add(status, 0, 0);
-            statusStrip.Controls.Add(documentStatus, 1, 0);
+            statusStrip.Controls.Add(modeBadge, 0, 0);
+            statusStrip.Controls.Add(status, 1, 0);
+            statusStrip.Controls.Add(cursorCoordLabel, 2, 0);
+            statusStrip.Controls.Add(documentStatus, 3, 0);
 
-            layout.Controls.Add(documentPanel, 0, 0);
-            layout.Controls.Add(tabs, 0, 1);
-            layout.Controls.Add(workspace, 0, 2);
-            layout.Controls.Add(statusStrip, 0, 3);
+            toastTimer = new Timer { Interval = 3500 };
+            toastTimer.Tick += (s, e) =>
+            {
+                toastTimer.Stop();
+                activeToastText = null;
+                documentNotice = "";
+                RefreshDocumentTitle();
+            };
+            Disposed += (s, e) => toastTimer?.Dispose();
 
-            Controls.Add(layout);
-            Controls.Add(mainMenuBar);
-            AdaptToolbarHeight(layout, tabs);
+            Preview.SelectionChanged += (s, e) => UpdateModeBadge();
+            Preview.ViewChanged += (s, e) => UpdateModeBadge();
+            Preview.CursorGridChanged += (gx, gy, elev, isWater) =>
+            {
+                if (cursorCoordLabel == null || cursorCoordLabel.IsDisposed) return;
+                cursorCoordLabel.Text = (gx < 0 || gy < 0)
+                    ? "Grid: —"
+                    : $"X:{gx} Y:{gy} Z:{elev}" + (isWater ? " (Water)" : "");
+            };
+            UpdateModeBadge();
 
-            MinimumSize = new Size(800, 600);
-            ResumeLayout(true);
+            return statusStrip;
+        }
+
+        public void ShowToast(string message, bool isWarning = false)
+        {
+            if (IsDisposed || string.IsNullOrEmpty(message)) return;
+            activeToastText = message;
+            documentNotice = message;
+            if (documentStatus != null && !documentStatus.IsDisposed)
+            {
+                documentStatus.Text = message;
+                documentStatus.ForeColor = isWarning
+                    ? Color.FromArgb(180, 83, 9)
+                    : Color.FromArgb(22, 101, 52);
+            }
+            if (toastTimer != null)
+            {
+                toastTimer.Stop();
+                toastTimer.Start();
+            }
+        }
+
+        internal void UpdateModeBadge()
+        {
+            if (modeBadge == null || modeBadge.IsDisposed || Preview == null) return;
+
+            if (Preview.PlacementPending)
+            {
+                string label = Preview.PendingClone >= 0 ? "DUPLICATE" : "PLACE";
+                modeBadge.Text = $"{label}: {Preview.PendingName} (Shift+Click: Stamp)";
+                modeBadge.BackColor = DarkModeEnabled ? Color.FromArgb(21, 128, 61) : Color.FromArgb(220, 252, 231);
+                modeBadge.ForeColor = DarkModeEnabled ? Color.White : Color.FromArgb(22, 101, 52);
+            }
+            else if (Preview.TerrainMode)
+            {
+                modeBadge.Text = "TERRAIN SCULPT";
+                modeBadge.BackColor = DarkModeEnabled ? Color.FromArgb(180, 83, 9) : Color.FromArgb(254, 243, 199);
+                modeBadge.ForeColor = DarkModeEnabled ? Color.White : Color.FromArgb(146, 64, 14);
+            }
+            else if (Preview.TileMode)
+            {
+                modeBadge.Text = "TILE PAINT";
+                modeBadge.BackColor = DarkModeEnabled ? Color.FromArgb(109, 40, 217) : Color.FromArgb(243, 232, 255);
+                modeBadge.ForeColor = DarkModeEnabled ? Color.White : Color.FromArgb(107, 33, 168);
+            }
+            else if (Preview.EditRoute)
+            {
+                modeBadge.Text = "ROUTE EDIT";
+                modeBadge.BackColor = DarkModeEnabled ? Color.FromArgb(3, 105, 161) : Color.FromArgb(224, 242, 254);
+                modeBadge.ForeColor = DarkModeEnabled ? Color.White : Color.FromArgb(3, 105, 161);
+            }
+            else if (Preview.BoxSelectMode)
+            {
+                modeBadge.Text = "BOX SELECT";
+                modeBadge.BackColor = DarkModeEnabled ? Color.FromArgb(185, 28, 28) : Color.FromArgb(254, 226, 226);
+                modeBadge.ForeColor = DarkModeEnabled ? Color.White : Color.FromArgb(153, 27, 27);
+            }
+            else if (Preview.MoveMode)
+            {
+                modeBadge.Text = "MOVE DRAG";
+                modeBadge.BackColor = DarkModeEnabled ? Color.FromArgb(161, 98, 7) : Color.FromArgb(254, 249, 195);
+                modeBadge.ForeColor = DarkModeEnabled ? Color.White : Color.FromArgb(133, 77, 14);
+            }
+            else
+            {
+                modeBadge.Text = "SELECT";
+                modeBadge.BackColor = DarkModeEnabled ? Color.FromArgb(30, 64, 175) : Color.FromArgb(219, 234, 254);
+                modeBadge.ForeColor = DarkModeEnabled ? Color.White : Color.FromArgb(30, 64, 175);
+            }
+        }
+
+        public bool DarkModeEnabled { get; private set; }
+
+        public void ApplyTheme(bool dark)
+        {
+            DarkModeEnabled = dark;
+
+            Color bgForm = dark ? Color.FromArgb(24, 30, 41) : SystemColors.Control;
+            Color bgSurface = dark ? Color.FromArgb(30, 41, 59) : Color.FromArgb(248, 249, 250);
+            Color bgInput = dark ? Color.FromArgb(15, 23, 42) : SystemColors.Window;
+            Color bgButton = dark ? Color.FromArgb(51, 65, 85) : SystemColors.Control;
+            Color fgPrimary = dark ? Color.FromArgb(226, 232, 240) : SystemColors.ControlText;
+            Color fgMuted = dark ? Color.FromArgb(148, 163, 184) : Color.FromArgb(71, 85, 105);
+
+            BackColor = bgForm;
+            ForeColor = fgPrimary;
+
+            if (mainMenuBar != null)
+            {
+                mainMenuBar.BackColor = bgSurface;
+                mainMenuBar.ForeColor = fgPrimary;
+                foreach (ToolStripItem item in mainMenuBar.Items)
+                {
+                    if (item == menuQuickTest) continue;
+                    item.ForeColor = fgPrimary;
+                }
+            }
+
+            if (workspaceStatusStrip != null)
+            {
+                workspaceStatusStrip.BackColor = bgSurface;
+                status.ForeColor = fgPrimary;
+                if (cursorCoordLabel != null) cursorCoordLabel.ForeColor = fgMuted;
+                if (documentStatus != null && string.IsNullOrEmpty(activeToastText))
+                    documentStatus.ForeColor = fgMuted;
+            }
+
+            Action<Control> walk = null;
+            walk = ctrl =>
+            {
+                if (ctrl == null || ctrl == Preview || ctrl == modeBadge || ctrl == mainMenuBar) return;
+
+                if (ctrl is PropertyGrid pg)
+                {
+                    pg.ViewBackColor = bgInput;
+                    pg.ViewForeColor = fgPrimary;
+                    pg.LineColor = dark ? Color.FromArgb(51, 65, 85) : SystemColors.Control;
+                    pg.CategoryForeColor = fgPrimary;
+                    pg.HelpBackColor = bgSurface;
+                    pg.HelpForeColor = fgPrimary;
+                    pg.BackColor = bgSurface;
+                }
+                else if (ctrl is TextBox || ctrl is ListBox || ctrl is ListView || ctrl is ComboBox || ctrl is NumericUpDown)
+                {
+                    ctrl.BackColor = bgInput;
+                    ctrl.ForeColor = fgPrimary;
+                }
+                else if (ctrl is Button btn)
+                {
+                    btn.BackColor = bgButton;
+                    btn.ForeColor = fgPrimary;
+                    btn.FlatStyle = dark ? FlatStyle.Flat : FlatStyle.Standard;
+                    if (dark) btn.FlatAppearance.BorderColor = Color.FromArgb(71, 85, 105);
+                }
+                else if (ctrl is TabPage || ctrl is Panel || ctrl is FlowLayoutPanel || ctrl is TableLayoutPanel || ctrl is SplitContainer)
+                {
+                    if (ctrl != routeBanner)
+                        ctrl.BackColor = (ctrl == selectionHeaderTitle?.Parent) ? bgSurface : bgForm;
+                    ctrl.ForeColor = fgPrimary;
+                }
+                else if (ctrl is Label || ctrl is CheckBox || ctrl is RadioButton)
+                {
+                    if (ctrl == selectionHeaderSub || ctrl == cursorCoordLabel)
+                        ctrl.ForeColor = fgMuted;
+                    else
+                        ctrl.ForeColor = fgPrimary;
+                }
+
+                foreach (Control child in ctrl.Controls)
+                    walk(child);
+            };
+
+            foreach (Control c in Controls)
+                walk(c);
+
+            RefreshEditingModeToggles();
+            UpdateModeBadge();
+            RefreshDocumentTitle();
         }
 
         internal void SelectTabByTitle(string title)
@@ -429,156 +636,46 @@ namespace AirstrikeStudio
             mainMenuBar = new MenuStrip
             {
                 Dock = DockStyle.Top,
-                Font = new Font("Segoe UI", 9f),
+                Font = EditorTheme.UiRegular,
                 BackColor = Color.FromArgb(248, 249, 250),
                 Padding = new Padding(6, 3, 6, 3),
             };
 
-            // ── File ──────────────────────────────────────────
-            menuFile = new ToolStripMenuItem("&File");
-            var itemNew = new ToolStripMenuItem("&New Map…", null, (s, e) => NewDocument(), Keys.Control | Keys.N);
-            var itemOpen = new ToolStripMenuItem("&Open Map…", null, (s, e) => OpenDocument(), Keys.Control | Keys.O);
-            menuRecentMaps = new ToolStripMenuItem("Recent &Maps");
-            var itemSave = new ToolStripMenuItem("&Save Map", null, (s, e) => SaveDocument(false), Keys.Control | Keys.S);
-            var itemSaveAs = new ToolStripMenuItem("Save Map &As…", null, (s, e) => SaveDocument(true), Keys.Control | Keys.Shift | Keys.S);
-            var itemClose = new ToolStripMenuItem("&Close 3D View", null, (s, e) => Close(), Keys.Alt | Keys.F4);
+            BuildFileMenu();
+            BuildEditMenu();
 
-            menuFile.DropDownOpening += (s, e) =>
-            {
-                menuRecentMaps.DropDownItems.Clear();
-                if (RecentMaps == null || RecentMaps.Count == 0)
-                {
-                    menuRecentMaps.DropDownItems.Add(new ToolStripMenuItem("(No recent maps)") { Enabled = false });
-                }
-                else
-                {
-                    int n = 1;
-                    foreach (string path in RecentMaps.ToArray())
-                    {
-                        string captured = path;
-                        string fileName = Path.GetFileName(captured);
-                        string dirName = Path.GetDirectoryName(captured) ?? "";
-                        var entry = new ToolStripMenuItem($"&{n}. {fileName}   ({dirName})")
-                        {
-                            ToolTipText = captured
-                        };
-                        entry.Click += (a, b) => OpenDocumentByPath(captured);
-                        menuRecentMaps.DropDownItems.Add(entry);
-                        n++;
-                    }
-                    menuRecentMaps.DropDownItems.Add(new ToolStripSeparator());
-                    var clearItem = new ToolStripMenuItem("&Clear Recent Maps", null, (a, b) => RecentMaps.Clear());
-                    menuRecentMaps.DropDownItems.Add(clearItem);
-                }
-            };
-
-            menuFile.DropDownItems.AddRange(new ToolStripItem[]
-            {
-                itemNew, itemOpen, menuRecentMaps, new ToolStripSeparator(), itemSave, itemSaveAs, new ToolStripSeparator(), itemClose
-            });
-
-            // ── Edit ──────────────────────────────────────────
-            menuEdit = new ToolStripMenuItem("&Edit");
-            var itemUndo = new ToolStripMenuItem("&Undo", null, (s, e) => Preview.HistoryMove(false), Keys.Control | Keys.Z);
-            var itemRedo = new ToolStripMenuItem("&Redo", null, (s, e) => Preview.HistoryMove(true), Keys.Control | Keys.Y);
-            menuDropTable = new ToolStripMenuItem("&Drop-Item Table…", null, (s, e) => EditDropTable());
-            var itemShared = new ToolStripMenuItem("Shared &Settings…", null, (s, e) => EditSharedSettings());
-
-            Preview.SelectionChanged += (s, e) =>
-            {
-                itemShared.Enabled = Preview.SelectedObjects.Length > 1 && !Preview.PlacementPending;
-            };
-            itemShared.Enabled = false;
-
-            menuEdit.DropDownItems.AddRange(new ToolStripItem[]
-            {
-                itemUndo, itemRedo, new ToolStripSeparator(), itemShared, menuDropTable
-            });
-
-            // ── Map ───────────────────────────────────────────
             menuMap = new ToolStripMenuItem("&Map");
             menuMissionSettings = new ToolStripMenuItem("&Mission Settings…", null, (s, e) => { }, Keys.F4);
             menuResizeMap = new ToolStripMenuItem("&Resize Map…");
             menuMapChecks = new ToolStripMenuItem("&Check Map / Diagnostics…", null, (s, e) => { }, Keys.F5);
-
             menuMap.DropDownItems.AddRange(new ToolStripItem[]
             {
                 menuMissionSettings, menuResizeMap, new ToolStripSeparator(), menuMapChecks
             });
 
-            // ── Tools ─────────────────────────────────────────
             menuTools = new ToolStripMenuItem("&Tools");
             menuTestMission = new ToolStripMenuItem("&Test Mission (F6)", null, (s, e) => { }, Keys.F6);
             menuVerifyMap = new ToolStripMenuItem("&Verify Map Integrity [Headless] (F7)", null, (s, e) => { }, Keys.F7);
             var itemScriptStudio = new ToolStripMenuItem("&Script Studio…", null, (s, e) => OpenScriptInspector()) { ShortcutKeyDisplayString = "Ctrl+Alt+S" };
             var itemModelInspector = new ToolStripMenuItem("&Model Inspector…", null, (s, e) => LaunchModelTool());
-
             menuTools.DropDownItems.AddRange(new ToolStripItem[]
             {
                 menuTestMission, menuVerifyMap, new ToolStripSeparator(), itemScriptStudio, itemModelInspector
             });
 
-            // ── View ──────────────────────────────────────────
-            menuView = new ToolStripMenuItem("&View");
-            var itemFit = new ToolStripMenuItem("&Focus Selection", null, (s, e) => Preview.FitNavigation(true), Keys.Control | Keys.F);
-            var itemFitAll = new ToolStripMenuItem("Fit &Entire Map", null, (s, e) => Preview.FitNavigation(false));
-            var itemTopDown = new ToolStripMenuItem("&Top-Down Camera", null, (s, e) => { Preview.Pitch = 85; Preview.Heading = -90; Preview.Invalidate(); });
-            var itemResetCam = new ToolStripMenuItem("&Reset Camera Angle", null, (s, e) => { Preview.Pitch = 45; Preview.Heading = -90; Preview.Distance = 270 / Math.Sin(Math.PI / 4); Preview.Invalidate(); }) { ShortcutKeyDisplayString = "Home" };
-            var itemToggleGrid = new ToolStripMenuItem("Toggle &Grid Snap", null, (s, e) =>
-            {
-                bool next = !Preview.GridSnap;
-                Preview.GridSnap = next;
-                if (toolbarGridSnapCheck != null && toolbarGridSnapCheck.Checked != next)
-                    toolbarGridSnapCheck.Checked = next;
-                ((ToolStripMenuItem)s).Checked = next;
-                Preview.Invalidate();
-            }) { Checked = Preview.GridSnap };
-            var itemToggleRoute = new ToolStripMenuItem("Toggle &Route Display", null, (s, e) => { Preview.SetRouteDisplayScope((Preview.RouteDisplayScope + 1) % 3); });
-            var itemToggleGizmo = new ToolStripMenuItem("Show 3D &Transform Gizmo", null, (s, e) =>
-            {
-                bool next = !Preview.ShowGizmo;
-                Preview.ShowGizmo = next;
-                if (toolbarGizmoCheck != null && toolbarGizmoCheck.Checked != next)
-                    toolbarGizmoCheck.Checked = next;
-                ((ToolStripMenuItem)s).Checked = next;
-                Preview.Invalidate();
-            }) { Checked = Preview.ShowGizmo };
-            menuView.DropDownOpening += (s, e) =>
-            {
-                itemToggleGrid.Checked = Preview.GridSnap;
-                itemToggleGizmo.Checked = Preview.ShowGizmo;
-            };
+            BuildViewMenu();
 
-            menuView.DropDownItems.AddRange(new ToolStripItem[]
-            {
-                itemFit, itemFitAll, new ToolStripSeparator(), itemTopDown, itemResetCam, new ToolStripSeparator(), itemToggleGrid, itemToggleRoute, itemToggleGizmo, new ToolStripSeparator()
-            });
-
-            // Mode shortcuts in View menu
-            var itemModeObj = new ToolStripMenuItem("Mode: Objects && Selection", null, (s, e) => SelectTabByTitle("Objects & selection"));
-            var itemModeWp = new ToolStripMenuItem("Mode: Routes && Waypoints", null, (s, e) => SelectTabByTitle("Routes"));
-            var itemModeTerr = new ToolStripMenuItem("Mode: Terrain Sculpting", null, (s, e) => SelectTabByTitle("Terrain"));
-            var itemModeTile = new ToolStripMenuItem("Mode: Tiles && Roads", null, (s, e) => SelectTabByTitle("Tiles & roads"));
-            var itemModeCam = new ToolStripMenuItem("Mode: View && Camera", null, (s, e) => SelectTabByTitle("View & camera"));
-            var itemModeAssets = new ToolStripMenuItem("Mode: Assets && Export", null, (s, e) => SelectTabByTitle("Assets & export"));
-
-            menuView.DropDownItems.AddRange(new ToolStripItem[]
-            {
-                itemModeObj, itemModeWp, itemModeTerr, itemModeTile, itemModeCam, itemModeAssets
-            });
-
-            // ── Help ──────────────────────────────────────────
             menuHelp = new ToolStripMenuItem("&Help");
-            var itemHelp = new ToolStripMenuItem("&Keyboard Shortcuts & Guide", null, (s, e) => EditorHelp.Show(this), Keys.F1);
-            var itemAbout = new ToolStripMenuItem("&About AirStrike 3D Map Studio", null, (s, e) => EditorHelp.ShowAbout(this));
+            menuHelp.DropDownItems.AddRange(new ToolStripItem[]
+            {
+                new ToolStripMenuItem("&Keyboard Shortcuts & Guide", null, (s, e) => EditorHelp.Show(this), Keys.F1),
+                new ToolStripMenuItem("&About AirStrike 3D Map Studio", null, (s, e) => EditorHelp.ShowAbout(this)),
+            });
 
-            menuHelp.DropDownItems.AddRange(new ToolStripItem[] { itemHelp, itemAbout });
-
-            // ── Quick Action Right-Aligned Buttons ────────────
             menuQuickTest = new ToolStripMenuItem("▶ Test Mission (F6)")
             {
                 Alignment = ToolStripItemAlignment.Right,
-                Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+                Font = EditorTheme.UiBold,
                 BackColor = Color.FromArgb(220, 252, 231),
                 ForeColor = Color.FromArgb(22, 101, 52),
                 Margin = new Padding(4, 0, 8, 0),
@@ -587,7 +684,7 @@ namespace AirstrikeStudio
             menuQuickSave = new ToolStripMenuItem("💾 Save (Ctrl+S)")
             {
                 Alignment = ToolStripItemAlignment.Right,
-                Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+                Font = EditorTheme.UiBold,
                 ForeColor = Color.FromArgb(30, 41, 59),
                 Margin = new Padding(4, 0, 4, 0),
             };
@@ -597,8 +694,150 @@ namespace AirstrikeStudio
             {
                 menuFile, menuEdit, menuMap, menuTools, menuView, menuHelp, menuQuickTest, menuQuickSave
             });
-
             MainMenuStrip = mainMenuBar;
+        }
+
+        private void BuildFileMenu()
+        {
+            menuFile = new ToolStripMenuItem("&File");
+            var itemNew = new ToolStripMenuItem("&New Map…", null, (s, e) => NewDocument(), Keys.Control | Keys.N);
+            var itemOpen = new ToolStripMenuItem("&Open Map…", null, (s, e) => OpenDocument(), Keys.Control | Keys.O);
+            menuRecentMaps = new ToolStripMenuItem("Recent &Maps");
+            var itemSave = new ToolStripMenuItem("&Save Map", null, (s, e) => SaveDocument(false), Keys.Control | Keys.S);
+            var itemSaveAs = new ToolStripMenuItem("Save Map &As…", null, (s, e) => SaveDocument(true), Keys.Control | Keys.Shift | Keys.S);
+            var itemClose = new ToolStripMenuItem("&Close 3D View", null, (s, e) => Close(), Keys.Alt | Keys.F4);
+
+            menuFile.DropDownOpening += (s, e) => PopulateRecentMapsMenu();
+            menuFile.DropDownItems.AddRange(new ToolStripItem[]
+            {
+                itemNew, itemOpen, menuRecentMaps, new ToolStripSeparator(), itemSave, itemSaveAs, new ToolStripSeparator(), itemClose
+            });
+        }
+
+        private void PopulateRecentMapsMenu()
+        {
+            menuRecentMaps.DropDownItems.Clear();
+            if (RecentMaps == null || RecentMaps.Count == 0)
+            {
+                menuRecentMaps.DropDownItems.Add(new ToolStripMenuItem("(No recent maps)") { Enabled = false });
+                return;
+            }
+            int n = 1;
+            foreach (string path in RecentMaps.ToArray())
+            {
+                string captured = path;
+                var entry = new ToolStripMenuItem($"&{n}. {Path.GetFileName(captured)}   ({Path.GetDirectoryName(captured) ?? ""})")
+                {
+                    ToolTipText = captured
+                };
+                entry.Click += (a, b) => OpenDocumentByPath(captured);
+                menuRecentMaps.DropDownItems.Add(entry);
+                n++;
+            }
+            menuRecentMaps.DropDownItems.Add(new ToolStripSeparator());
+            menuRecentMaps.DropDownItems.Add(new ToolStripMenuItem("&Clear Recent Maps", null, (a, b) => RecentMaps.Clear()));
+        }
+
+        private void BuildEditMenu()
+        {
+            menuEdit = new ToolStripMenuItem("&Edit");
+            var itemUndo = new ToolStripMenuItem("&Undo", null, (s, e) => Preview.HistoryMove(false), Keys.Control | Keys.Z);
+            var itemRedo = new ToolStripMenuItem("&Redo", null, (s, e) => Preview.HistoryMove(true), Keys.Control | Keys.Y);
+            var itemFindObjects = new ToolStripMenuItem("&Find Placed Objects…", null, (s, e) => OpenFindPlacedObjects(), Keys.Control | Keys.F);
+            menuDropTable = new ToolStripMenuItem("&Drop-Item Table…", null, (s, e) => EditDropTable());
+            var itemShared = new ToolStripMenuItem("Shared &Settings…", null, (s, e) => EditSharedSettings()) { Enabled = false };
+
+            menuEdit.DropDownOpening += (s, e) =>
+            {
+                if (undoCountProvider != null)
+                {
+                    int u = undoCountProvider();
+                    itemUndo.Text = u > 0 ? $"&Undo ({u})" : "&Undo";
+                    itemUndo.Enabled = u > 0;
+                }
+                if (redoCountProvider != null)
+                {
+                    int r = redoCountProvider();
+                    itemRedo.Text = r > 0 ? $"&Redo ({r})" : "&Redo";
+                    itemRedo.Enabled = r > 0;
+                }
+            };
+            Preview.SelectionChanged += (s, e) => itemShared.Enabled = Preview.SelectedObjects.Length > 1 && !Preview.PlacementPending;
+
+            menuEdit.DropDownItems.AddRange(new ToolStripItem[]
+            {
+                itemUndo, itemRedo, new ToolStripSeparator(), itemFindObjects, new ToolStripSeparator(), itemShared, menuDropTable
+            });
+        }
+
+        private void BuildViewMenu()
+        {
+            menuView = new ToolStripMenuItem("&View");
+            var itemFit = new ToolStripMenuItem("&Focus Selection", null, (s, e) => Preview.FitNavigation(true), Keys.Control | Keys.Shift | Keys.F);
+            var itemFitAll = new ToolStripMenuItem("Fit &Entire Map", null, (s, e) => Preview.FitNavigation(false));
+            var itemTopDown = new ToolStripMenuItem("&Top-Down Camera", null, (s, e) => { Preview.Pitch = 85; Preview.Heading = -90; Preview.Invalidate(); });
+            var itemResetCam = new ToolStripMenuItem("&Reset Camera Angle", null, (s, e) => { Preview.Pitch = 45; Preview.Heading = -90; Preview.Distance = 270 / Math.Sin(Math.PI / 4); Preview.Invalidate(); }) { ShortcutKeyDisplayString = "Home" };
+
+            var itemToggleGrid = new ToolStripMenuItem("Toggle &Grid Snap", null, (s, e) =>
+            {
+                bool next = !Preview.GridSnap;
+                Preview.GridSnap = next;
+                if (toolbarGridSnapCheck != null && toolbarGridSnapCheck.Checked != next)
+                    toolbarGridSnapCheck.Checked = next;
+                ((ToolStripMenuItem)s).Checked = next;
+                Preview.Invalidate();
+            }) { Checked = Preview.GridSnap };
+
+            var itemToggleRoute = new ToolStripMenuItem("Toggle &Route Display", null, (s, e) => Preview.SetRouteDisplayScope((Preview.RouteDisplayScope + 1) % 3));
+
+            var itemToggleGizmo = new ToolStripMenuItem("Show 3D &Transform Gizmo", null, (s, e) =>
+            {
+                bool next = !Preview.ShowGizmo;
+                Preview.ShowGizmo = next;
+                if (toolbarGizmoCheck != null && toolbarGizmoCheck.Checked != next)
+                    toolbarGizmoCheck.Checked = next;
+                ((ToolStripMenuItem)s).Checked = next;
+                Preview.Invalidate();
+            }) { Checked = Preview.ShowGizmo };
+
+            var itemToggleCorridor = new ToolStripMenuItem("Show &Encounter && Corridor Guide", null, (s, e) =>
+            {
+                bool next = !Preview.ShowEncounterOverlay;
+                Preview.ShowEncounterOverlay = next;
+                ((ToolStripMenuItem)s).Checked = next;
+                Preview.Invalidate();
+                ShowToast(next
+                    ? "✔ Encounter & Corridor Guide ON (Cyan: corridor • Green: spawn • Red: despawn • Orange: wake-up)."
+                    : "Encounter & Corridor Guide OFF.");
+            }) { Checked = Preview.ShowEncounterOverlay };
+
+            var itemToggleDark = new ToolStripMenuItem("&Dark Mode Theme", null, (s, e) =>
+            {
+                ApplyTheme(!DarkModeEnabled);
+                ((ToolStripMenuItem)s).Checked = DarkModeEnabled;
+                ShowToast(DarkModeEnabled ? "✔ Dark Mode enabled." : "✔ Light Mode enabled.");
+            }) { Checked = DarkModeEnabled };
+
+            menuView.DropDownOpening += (s, e) =>
+            {
+                itemToggleGrid.Checked = Preview.GridSnap;
+                itemToggleGizmo.Checked = Preview.ShowGizmo;
+                itemToggleCorridor.Checked = Preview.ShowEncounterOverlay;
+                itemToggleDark.Checked = DarkModeEnabled;
+            };
+
+            menuView.DropDownItems.AddRange(new ToolStripItem[]
+            {
+                itemFit, itemFitAll, new ToolStripSeparator(),
+                itemTopDown, itemResetCam, new ToolStripSeparator(),
+                itemToggleGrid, itemToggleRoute, itemToggleGizmo, itemToggleCorridor, itemToggleDark, new ToolStripSeparator(),
+                new ToolStripMenuItem("Mode: Objects && Selection", null, (s, e) => SelectTabByTitle("Objects & selection")),
+                new ToolStripMenuItem("Mode: Routes && Waypoints", null, (s, e) => SelectTabByTitle("Routes")),
+                new ToolStripMenuItem("Mode: Terrain Sculpting", null, (s, e) => SelectTabByTitle("Terrain")),
+                new ToolStripMenuItem("Mode: Tiles && Roads", null, (s, e) => SelectTabByTitle("Tiles & roads")),
+                new ToolStripMenuItem("Mode: View && Camera", null, (s, e) => SelectTabByTitle("View & camera")),
+                new ToolStripMenuItem("Mode: Assets && Export", null, (s, e) => SelectTabByTitle("Assets & export")),
+            });
         }
     }
 
@@ -649,6 +888,8 @@ namespace AirstrikeStudio
             return "Other";
         }
 
+        private bool refreshingPalette;
+
         /// <summary>
         /// Builds the "Object list" tab in the right-hand panel: search box,
         /// category filter, placed-object list, and status count.
@@ -665,18 +906,11 @@ namespace AirstrikeStudio
             tabs.TabPages.Add(properties);
 
             SetupObjectPalette(tabs);
-
             tabs.TabPages.Add(objects);
-
             SetupMinimap(tabs);
             host.Controls.Add(tabs);
 
-            var layout = new TableLayoutPanel
-            {
-                Dock = DockStyle.Fill,
-                ColumnCount = 1,
-                RowCount = 5,
-            };
+            var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5 };
             layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
             layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
@@ -685,7 +919,7 @@ namespace AirstrikeStudio
             layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
             objects.Controls.Add(layout);
 
-            var searchHeader = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = new Padding(2, 2, 2, 2) };
+            var searchHeader = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = new Padding(2) };
             var clearFilters = new Button
             {
                 Text = "Clear filters",
@@ -693,21 +927,17 @@ namespace AirstrikeStudio
                 AutoSize = true,
                 MinimumSize = new Size(88, 25),
                 Margin = Padding.Empty,
-                Font = new Font("Segoe UI", 8.5f),
+                Font = EditorTheme.UiCaption,
             };
             searchHeader.Controls.Add(new Label
             {
                 Text = "Search name or #number",
                 Dock = DockStyle.Fill,
                 TextAlign = ContentAlignment.MiddleLeft,
-                Font = new Font("Segoe UI", 8.5f),
+                Font = EditorTheme.UiCaption,
             });
             searchHeader.Controls.Add(clearFilters);
-            clearFilters.Click += (s, e) =>
-            {
-                objectSearch.Clear();
-                objectCategory.SelectedIndex = 0;
-            };
+            clearFilters.Click += (s, e) => { objectSearch.Clear(); objectCategory.SelectedIndex = 0; };
             layout.Controls.Add(searchHeader, 0, 0);
 
             objectSearch = new TextBox { Dock = DockStyle.Fill };
@@ -736,27 +966,20 @@ namespace AirstrikeStudio
             placedObjects.Columns.Add("X, Y", 70);
             layout.Controls.Add(placedObjects, 0, 3);
 
-            objectCount = new Label
-            {
-                Dock = DockStyle.Fill,
-                AutoSize = true,
-                MinimumSize = new Size(0, 42),
-            };
+            objectCount = new Label { Dock = DockStyle.Fill, AutoSize = true, MinimumSize = new Size(0, 42) };
             layout.Controls.Add(objectCount, 0, 4);
 
+            WireObjectBrowserEvents(tabs, properties, objects);
+            RefreshObjectBrowser();
+        }
+
+        private void WireObjectBrowserEvents(TabControl tabs, TabPage properties, TabPage objects)
+        {
             var objectSearchTimer = new Timer { Interval = 120 };
-            objectSearchTimer.Tick += (s, e) =>
-            {
-                objectSearchTimer.Stop();
-                RefreshObjectBrowser();
-            };
+            objectSearchTimer.Tick += (s, e) => { objectSearchTimer.Stop(); RefreshObjectBrowser(); };
             Disposed += (s, e) => objectSearchTimer.Dispose();
 
-            objectSearch.TextChanged += (s, e) =>
-            {
-                objectSearchTimer.Stop();
-                objectSearchTimer.Start();
-            };
+            objectSearch.TextChanged += (s, e) => { objectSearchTimer.Stop(); objectSearchTimer.Start(); };
             objectSearch.KeyDown += (s, e) =>
             {
                 if (e.KeyCode == Keys.Down)
@@ -765,8 +988,7 @@ namespace AirstrikeStudio
                     if (placedObjects.Items.Count > 0)
                     {
                         placedObjects.Focus();
-                        if (placedObjects.SelectedItems.Count == 0)
-                            placedObjects.Items[0].Selected = true;
+                        if (placedObjects.SelectedItems.Count == 0) placedObjects.Items[0].Selected = true;
                         e.Handled = true;
                     }
                 }
@@ -775,8 +997,7 @@ namespace AirstrikeStudio
                     if (objectSearchTimer.Enabled) { objectSearchTimer.Stop(); RefreshObjectBrowser(); }
                     if (placedObjects.Items.Count > 0)
                     {
-                        int id = (int)placedObjects.Items[0].Tag;
-                        Preview.SelectListedObject(id, focus: true);
+                        Preview.SelectListedObject((int)placedObjects.Items[0].Tag, focus: true);
                         Preview.Focus();
                         e.Handled = true;
                         e.SuppressKeyPress = true;
@@ -796,17 +1017,13 @@ namespace AirstrikeStudio
             Action selectRows = () =>
             {
                 if (updatingObjects) return;
-                var ids = new System.Collections.Generic.List<int>();
+                var ids = new List<int>();
                 foreach (ListViewItem row in placedObjects.SelectedItems)
                     ids.Add((int)row.Tag);
                 Preview.SetObjectSelection(ids.ToArray());
             };
             placedObjects.MouseUp += (s, e) => selectRows();
-            placedObjects.KeyUp += (s, e) =>
-            {
-                if (e.KeyCode != Keys.ControlKey && e.KeyCode != Keys.ShiftKey)
-                    selectRows();
-            };
+            placedObjects.KeyUp += (s, e) => { if (e.KeyCode != Keys.ControlKey && e.KeyCode != Keys.ShiftKey) selectRows(); };
             placedObjects.KeyDown += (s, e) =>
             {
                 if (e.KeyCode == Keys.Delete && placedObjects.SelectedItems.Count > 0)
@@ -824,35 +1041,25 @@ namespace AirstrikeStudio
             };
             placedObjects.DoubleClick += (s, e) =>
             {
-                if (placedObjects.SelectedItems.Count > 0)
-                {
-                    Preview.SelectListedObject((int)placedObjects.SelectedItems[0].Tag, true);
-                    tabs.SelectedTab = properties;
-                }
+                if (placedObjects.SelectedItems.Count == 0) return;
+                Preview.SelectListedObject((int)placedObjects.SelectedItems[0].Tag, true);
+                tabs.SelectedTab = properties;
             };
-            tabs.SelectedIndexChanged += (s, e) =>
-            {
-                if (tabs.SelectedTab == objects) RefreshObjectBrowser();
-            };
-            Preview.SelectionChanged += (s, e) => RefreshObjectBrowser();
-
             placedObjects.MouseClick += (s, e) =>
             {
-                if (e.Button == MouseButtons.Right && placedObjects.SelectedItems.Count > 0)
-                {
-                    int firstIdx = (int)placedObjects.SelectedItems[0].Tag;
-                    var menu = new ContextMenuStrip();
-                    menu.Items.Add("Focus in 3D view", null, (a, b) => Preview.SelectListedObject(firstIdx, true));
-                    menu.Items.Add("Inspect properties", null, (a, b) => { Preview.SelectListedObject(firstIdx, false); tabs.SelectedTab = properties; });
-                    menu.Items.Add("Select all of this type", null, (a, b) => Preview.SelectAllOfType(firstIdx));
-                    menu.Items.Add(new ToolStripSeparator());
-                    menu.Items.Add("Duplicate (Ctrl+D)", null, (a, b) => { Preview.ArmDuplicate(); Preview.Focus(); });
-                    menu.Items.Add("Delete (Del)", null, (a, b) => Preview.DeleteSelected());
-                    menu.Show(placedObjects, e.Location);
-                }
+                if (e.Button != MouseButtons.Right || placedObjects.SelectedItems.Count == 0) return;
+                int firstIdx = (int)placedObjects.SelectedItems[0].Tag;
+                var menu = new ContextMenuStrip();
+                menu.Items.Add("Focus in 3D view", null, (a, b) => Preview.SelectListedObject(firstIdx, true));
+                menu.Items.Add("Inspect properties", null, (a, b) => { Preview.SelectListedObject(firstIdx, false); tabs.SelectedTab = properties; });
+                menu.Items.Add("Select all of this type", null, (a, b) => Preview.SelectAllOfType(firstIdx));
+                menu.Items.Add(new ToolStripSeparator());
+                menu.Items.Add("Duplicate (Ctrl+D)", null, (a, b) => { Preview.ArmDuplicate(); Preview.Focus(); });
+                menu.Items.Add("Delete (Del)", null, (a, b) => Preview.DeleteSelected());
+                menu.Show(placedObjects, e.Location);
             };
-
-            RefreshObjectBrowser();
+            tabs.SelectedIndexChanged += (s, e) => { if (tabs.SelectedTab == objects) RefreshObjectBrowser(); };
+            Preview.SelectionChanged += (s, e) => RefreshObjectBrowser();
         }
 
         private void SetupObjectPalette(TabControl tabs)
@@ -860,47 +1067,20 @@ namespace AirstrikeStudio
             paletteTab = new TabPage("Palette");
             tabs.TabPages.Add(paletteTab);
 
-            var mainLayout = new TableLayoutPanel
-            {
-                Dock = DockStyle.Fill,
-                ColumnCount = 1,
-                RowCount = 5,
-            };
+            var mainLayout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 5 };
             mainLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-            mainLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 32)); // Row 0: Header
-            mainLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 28)); // Row 1: Search box
-            mainLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 28)); // Row 2: Category dropdown
-            mainLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100)); // Row 3: ListBox + count
-            mainLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 205)); // Row 4: Preview & Action buttons
+            mainLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 32));
+            mainLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
+            mainLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 28));
+            mainLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
+            mainLayout.RowStyles.Add(new RowStyle(SizeType.Absolute, 205));
             paletteTab.Controls.Add(mainLayout);
 
-            var header = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = new Padding(2, 2, 2, 2) };
-            var browseModal = new Button
-            {
-                Text = "Dialog…",
-                Dock = DockStyle.Right,
-                AutoSize = true,
-                MinimumSize = new Size(65, 25),
-                Margin = Padding.Empty,
-                Font = new Font("Segoe UI", 8.5f),
-            };
+            var header = new Panel { Dock = DockStyle.Fill, Margin = Padding.Empty, Padding = new Padding(2) };
+            var browseModal = new Button { Text = "Dialog…", Dock = DockStyle.Right, AutoSize = true, MinimumSize = new Size(65, 25), Margin = Padding.Empty, Font = EditorTheme.UiCaption };
             browseModal.Click += (s, e) => { Preview.ChooseScenery(this); Preview.Focus(); };
-            var clearFilters = new Button
-            {
-                Text = "Clear",
-                Dock = DockStyle.Right,
-                AutoSize = true,
-                MinimumSize = new Size(55, 25),
-                Margin = Padding.Empty,
-                Font = new Font("Segoe UI", 8.5f),
-            };
-            header.Controls.Add(new Label
-            {
-                Text = "Object Library",
-                Dock = DockStyle.Fill,
-                TextAlign = ContentAlignment.MiddleLeft,
-                Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
-            });
+            var clearFilters = new Button { Text = "Clear", Dock = DockStyle.Right, AutoSize = true, MinimumSize = new Size(55, 25), Margin = Padding.Empty, Font = EditorTheme.UiCaption };
+            header.Controls.Add(new Label { Text = "Object Library", Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, Font = EditorTheme.UiCaptionBold });
             header.Controls.Add(clearFilters);
             header.Controls.Add(browseModal);
             mainLayout.Controls.Add(header, 0, 0);
@@ -927,25 +1107,19 @@ namespace AirstrikeStudio
             mainLayout.Controls.Add(paletteCategory, 0, 2);
 
             var listPanel = new Panel { Dock = DockStyle.Fill };
-            paletteList = new ListBox
-            {
-                Dock = DockStyle.Fill,
-                IntegralHeight = false,
-                Font = new Font("Segoe UI", 9.5f),
-            };
-            paletteCount = new Label
-            {
-                Dock = DockStyle.Bottom,
-                Height = 22,
-                TextAlign = ContentAlignment.MiddleLeft,
-                AutoEllipsis = true,
-            };
+            paletteList = new ListBox { Dock = DockStyle.Fill, IntegralHeight = false, Font = EditorTheme.UiMedium };
+            paletteCount = new Label { Dock = DockStyle.Bottom, Height = 22, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true };
             listPanel.Controls.Add(paletteList);
             listPanel.Controls.Add(paletteCount);
             mainLayout.Controls.Add(listPanel, 0, 3);
 
-            var bottomPanel = new Panel { Dock = DockStyle.Fill, Padding = new Padding(2) };
+            mainLayout.Controls.Add(BuildPalettePreviewPanel(), 0, 4);
+            WirePaletteEvents(tabs, clearFilters);
+        }
 
+        private Panel BuildPalettePreviewPanel()
+        {
+            var bottomPanel = new Panel { Dock = DockStyle.Fill, Padding = new Padding(2) };
             var previewPanel = new Panel { Dock = DockStyle.Fill };
             palettePreview = new PictureBox
             {
@@ -974,14 +1148,8 @@ namespace AirstrikeStudio
                 Margin = new Padding(2),
             };
 
-            var btnFlow = new FlowLayoutPanel
-            {
-                Dock = DockStyle.Bottom,
-                Height = 64,
-                WrapContents = true,
-                Padding = new Padding(2),
-            };
-            palettePlaceBtn = new Button { Text = "Place on map", AutoSize = true, Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
+            var btnFlow = new FlowLayoutPanel { Dock = DockStyle.Bottom, Height = 64, WrapContents = true, Padding = new Padding(2) };
+            palettePlaceBtn = new Button { Text = "Place on map", AutoSize = true, Font = EditorTheme.UiBold };
             paletteReplaceBtn = new Button { Text = "Replace selected", AutoSize = true, Enabled = false };
             paletteCancelBtn = new Button { Text = "Cancel placement", AutoSize = true, Enabled = false };
             palette3dBtn = new Button { Text = "3D View…", AutoSize = true, Enabled = false };
@@ -990,94 +1158,124 @@ namespace AirstrikeStudio
             bottomPanel.Controls.Add(previewPanel);
             bottomPanel.Controls.Add(paletteAutoArm);
             bottomPanel.Controls.Add(btnFlow);
+            return bottomPanel;
+        }
 
-            mainLayout.Controls.Add(bottomPanel, 0, 4);
-
-            bool refreshingPalette = false;
-
-            Action updateSelection = () =>
+        private void UpdatePaletteSelection(TabControl tabs)
+        {
+            string selected = paletteList.SelectedItem as string;
+            if (string.IsNullOrEmpty(selected))
             {
-                string selected = paletteList.SelectedItem as string;
-                if (string.IsNullOrEmpty(selected))
+                palettePreview.Image = null;
+                paletteDetails.Text = "Select an object to preview model & details.";
+                palettePlaceBtn.Enabled = false;
+                paletteReplaceBtn.Enabled = false;
+                palette3dBtn.Enabled = false;
+                return;
+            }
+
+            palettePlaceBtn.Enabled = true;
+            paletteReplaceBtn.Enabled = Preview.SelectedObjects.Length > 0;
+            palettePreview.Image = inspectorAssets.Get(selected)?.Image;
+
+            if (inspectorAssets.Definitions.TryGetValue(selected, out var def))
+            {
+                string srcFile = string.IsNullOrEmpty(def.Source) ? "(none)" : Path.GetFileName(def.Source);
+                string flags = "";
+                if (def.OnWater) flags += "FL_ONWATER ";
+                if (def.Hidden) flags += "FL_NODRAW ";
+                if (def.Additive) flags += "BLEND_ADD ";
+                if (flags.Length == 0) flags = "(none)";
+
+                paletteDetails.Text =
+                    def.Name + "\r\n" +
+                    "Category: " + ObjectCategory(def.Name) + "\r\n" +
+                    "File: " + srcFile + " • Model: " + (def.Model.Length > 0 ? def.Model : "(none)") + "\r\n" +
+                    "Flags: " + flags;
+                palette3dBtn.Enabled = def.Model.Length > 0 && !def.Hidden && !def.Additive;
+            }
+            else
+            {
+                paletteDetails.Text = selected + "\r\nMap prototype (not found in .obj files).";
+                palette3dBtn.Enabled = false;
+            }
+
+            if (paletteAutoArm.Checked && !refreshingPalette && tabs.SelectedTab == paletteTab)
+            {
+                try { Preview.ArmPlacement(selected, -1); }
+                catch (Exception ex) { AppLog.Warn(ex); }
+            }
+        }
+
+        private void RefreshPaletteList(TabControl tabs)
+        {
+            refreshingPalette = true;
+            try
+            {
+                string query = paletteSearch.Text.Trim();
+                string cat = (string)paletteCategory.SelectedItem ?? "All categories";
+                var allNames = Preview.SceneryLibrary();
+
+                paletteList.BeginUpdate();
+                try
                 {
-                    palettePreview.Image = null;
-                    paletteDetails.Text = "Select an object to preview model & details.";
-                    palettePlaceBtn.Enabled = false;
-                    paletteReplaceBtn.Enabled = false;
-                    palette3dBtn.Enabled = false;
-                    return;
-                }
-
-                palettePlaceBtn.Enabled = true;
-                paletteReplaceBtn.Enabled = Preview.SelectedObjects.Length > 0;
-
-                var thumb = inspectorAssets.Get(selected);
-                palettePreview.Image = thumb?.Image;
-
-                if (inspectorAssets.Definitions.TryGetValue(selected, out var def))
-                {
-                    string srcFile = string.IsNullOrEmpty(def.Source) ? "(none)" : Path.GetFileName(def.Source);
-                    string flags = "";
-                    if (def.OnWater) flags += "FL_ONWATER ";
-                    if (def.Hidden) flags += "FL_NODRAW ";
-                    if (def.Additive) flags += "BLEND_ADD ";
-                    if (flags.Length == 0) flags = "(none)";
-
-                    paletteDetails.Text =
-                        def.Name + "\r\n" +
-                        "Category: " + ObjectCategory(def.Name) + "\r\n" +
-                        "File: " + srcFile + " • Model: " + (def.Model.Length > 0 ? def.Model : "(none)") + "\r\n" +
-                        "Flags: " + flags;
-
-                    palette3dBtn.Enabled = def.Model.Length > 0 && !def.Hidden && !def.Additive;
-                }
-                else
-                {
-                    paletteDetails.Text = selected + "\r\nMap prototype (not found in .obj files).";
-                    palette3dBtn.Enabled = false;
-                }
-
-                if (paletteAutoArm.Checked && !refreshingPalette && tabs.SelectedTab == paletteTab)
-                {
-                    try
+                    paletteList.Items.Clear();
+                    int matched = 0;
+                    foreach (string name in allNames)
                     {
-                        Preview.ArmPlacement(selected, -1);
+                        if (cat != "All categories")
+                        {
+                            if (cat.StartsWith("File: "))
+                            {
+                                string targetFile = cat.Substring(6);
+                                if (!inspectorAssets.Definitions.TryGetValue(name, out var d)
+                                    || !string.Equals(Path.GetFileName(d.Source), targetFile, StringComparison.OrdinalIgnoreCase))
+                                    continue;
+                            }
+                            else if (ObjectCategory(name) != cat)
+                            {
+                                continue;
+                            }
+                        }
+
+                        if (query.Length > 0 && name.IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0)
+                            continue;
+
+                        paletteList.Items.Add(name);
+                        matched++;
                     }
-                    catch (Exception ex) { AppLog.Warn(ex); }
+                    paletteCount.Text = matched + " / " + allNames.Length + " objects • Double-click or select to place";
                 }
-            };
+                finally { paletteList.EndUpdate(); }
 
-            paletteList.SelectedIndexChanged += (s, e) => updateSelection();
+                if (paletteList.Items.Count > 0 && paletteList.SelectedIndex < 0)
+                    paletteList.SelectedIndex = 0;
+                else
+                    UpdatePaletteSelection(tabs);
+            }
+            finally { refreshingPalette = false; }
+        }
 
-            paletteList.DoubleClick += (s, e) =>
+        private void ArmSelectedPaletteObject()
+        {
+            string selected = paletteList.SelectedItem as string;
+            if (string.IsNullOrEmpty(selected)) return;
+            try
             {
-                string selected = paletteList.SelectedItem as string;
-                if (string.IsNullOrEmpty(selected)) return;
-                try
-                {
-                    Preview.ArmPlacement(selected, -1);
-                    Preview.Focus();
-                }
-                catch (Exception ex)
-                {
-                    MessageBox.Show(this, ex.Message, "Cannot place object");
-                }
-            };
-
-            palettePlaceBtn.Click += (s, e) =>
+                Preview.ArmPlacement(selected, -1);
+                Preview.Focus();
+            }
+            catch (Exception ex)
             {
-                string selected = paletteList.SelectedItem as string;
-                if (string.IsNullOrEmpty(selected)) return;
-                try
-                {
-                    Preview.ArmPlacement(selected, -1);
-                    Preview.Focus();
-                }
-                catch (Exception ex)
-                {
-                    MessageBox.Show(this, ex.Message, "Cannot place object");
-                }
-            };
+                MessageBox.Show(this, ex.Message, "Cannot place object");
+            }
+        }
+
+        private void WirePaletteEvents(TabControl tabs, Button clearFilters)
+        {
+            paletteList.SelectedIndexChanged += (s, e) => UpdatePaletteSelection(tabs);
+            paletteList.DoubleClick += (s, e) => ArmSelectedPaletteObject();
+            palettePlaceBtn.Click += (s, e) => ArmSelectedPaletteObject();
 
             paletteReplaceBtn.Click += (s, e) =>
             {
@@ -1085,8 +1283,7 @@ namespace AirstrikeStudio
                 if (string.IsNullOrEmpty(selected)) return;
                 try
                 {
-                    if (Preview.PlacementPending)
-                        Preview.CancelPlacement();
+                    if (Preview.PlacementPending) Preview.CancelPlacement();
                     Preview.ReplaceSelected(selected);
                     Preview.Focus();
                 }
@@ -1096,12 +1293,7 @@ namespace AirstrikeStudio
                 }
             };
 
-            paletteCancelBtn.Click += (s, e) =>
-            {
-                Preview.CancelPlacement();
-                Preview.Focus();
-            };
-
+            paletteCancelBtn.Click += (s, e) => { Preview.CancelPlacement(); Preview.Focus(); };
             palette3dBtn.Click += (s, e) =>
             {
                 string selected = paletteList.SelectedItem as string;
@@ -1124,84 +1316,16 @@ namespace AirstrikeStudio
                 paletteReplaceBtn.Enabled = !string.IsNullOrEmpty(selected) && Preview.SelectedObjects.Length > 0;
             };
 
-            Action refreshPalette = () =>
-            {
-                refreshingPalette = true;
-                try
-                {
-                    string query = paletteSearch.Text.Trim();
-                    string cat = (string)paletteCategory.SelectedItem ?? "All categories";
-
-                    var allNames = Preview.SceneryLibrary();
-                    paletteList.BeginUpdate();
-                    try
-                    {
-                        paletteList.Items.Clear();
-                        int matched = 0;
-                        foreach (string name in allNames)
-                        {
-                            if (cat != "All categories")
-                            {
-                                if (cat.StartsWith("File: "))
-                                {
-                                    string targetFile = cat.Substring(6);
-                                    if (inspectorAssets.Definitions.TryGetValue(name, out var d))
-                                    {
-                                        if (!string.Equals(Path.GetFileName(d.Source), targetFile, StringComparison.OrdinalIgnoreCase))
-                                            continue;
-                                    }
-                                    else continue;
-                                }
-                                else
-                                {
-                                    if (ObjectCategory(name) != cat)
-                                        continue;
-                                }
-                            }
-
-                            if (query.Length > 0 && name.IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0)
-                                continue;
-
-                            paletteList.Items.Add(name);
-                            matched++;
-                        }
-
-                        paletteCount.Text = matched + " / " + allNames.Length + " objects • Double-click or select to place";
-                    }
-                    finally
-                    {
-                        paletteList.EndUpdate();
-                    }
-
-                    if (paletteList.Items.Count > 0 && paletteList.SelectedIndex < 0)
-                        paletteList.SelectedIndex = 0;
-                    else
-                        updateSelection();
-                }
-                finally
-                {
-                    refreshingPalette = false;
-                }
-            };
-
             var paletteSearchTimer = new Timer { Interval = 120 };
-            paletteSearchTimer.Tick += (s, e) =>
-            {
-                paletteSearchTimer.Stop();
-                refreshPalette();
-            };
+            paletteSearchTimer.Tick += (s, e) => { paletteSearchTimer.Stop(); RefreshPaletteList(tabs); };
             Disposed += (s, e) => paletteSearchTimer.Dispose();
 
-            paletteSearch.TextChanged += (s, e) =>
-            {
-                paletteSearchTimer.Stop();
-                paletteSearchTimer.Start();
-            };
+            paletteSearch.TextChanged += (s, e) => { paletteSearchTimer.Stop(); paletteSearchTimer.Start(); };
             paletteSearch.KeyDown += (s, e) =>
             {
                 if (e.KeyCode == Keys.Down)
                 {
-                    if (paletteSearchTimer.Enabled) { paletteSearchTimer.Stop(); refreshPalette(); }
+                    if (paletteSearchTimer.Enabled) { paletteSearchTimer.Stop(); RefreshPaletteList(tabs); }
                     if (paletteList.Items.Count > 0)
                     {
                         paletteList.Focus();
@@ -1211,12 +1335,10 @@ namespace AirstrikeStudio
                 }
                 else if (e.KeyCode == Keys.Enter)
                 {
-                    if (paletteSearchTimer.Enabled) { paletteSearchTimer.Stop(); refreshPalette(); }
-                    string selected = paletteList.SelectedItem as string;
-                    if (!string.IsNullOrEmpty(selected))
+                    if (paletteSearchTimer.Enabled) { paletteSearchTimer.Stop(); RefreshPaletteList(tabs); }
+                    if (!string.IsNullOrEmpty(paletteList.SelectedItem as string))
                     {
-                        Preview.ArmPlacement(selected, -1);
-                        Preview.Focus();
+                        ArmSelectedPaletteObject();
                         e.Handled = true;
                         e.SuppressKeyPress = true;
                     }
@@ -1225,25 +1347,20 @@ namespace AirstrikeStudio
                 {
                     paletteSearchTimer.Stop();
                     paletteSearch.Clear();
-                    refreshPalette();
+                    RefreshPaletteList(tabs);
                     e.Handled = true;
                     e.SuppressKeyPress = true;
                 }
             };
-            paletteCategory.SelectedIndexChanged += (s, e) => refreshPalette();
-            clearFilters.Click += (s, e) =>
-            {
-                paletteSearch.Clear();
-                paletteCategory.SelectedIndex = 0;
-            };
 
+            paletteCategory.SelectedIndexChanged += (s, e) => RefreshPaletteList(tabs);
+            clearFilters.Click += (s, e) => { paletteSearch.Clear(); paletteCategory.SelectedIndex = 0; };
             tabs.SelectedIndexChanged += (s, e) =>
             {
                 if (tabs.SelectedTab == paletteTab && paletteList.Items.Count == 0)
-                    refreshPalette();
+                    RefreshPaletteList(tabs);
             };
-
-            Shown += (s, e) => refreshPalette();
+            Shown += (s, e) => RefreshPaletteList(tabs);
         }
 
         private void RefreshObjectBrowser()

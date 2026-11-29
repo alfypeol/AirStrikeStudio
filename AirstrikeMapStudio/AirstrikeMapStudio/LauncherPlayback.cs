@@ -39,7 +39,7 @@ namespace AirstrikeStudio
 
             // Start camera positioned such that the launcher's spawn sits
             // just inside the near edge of the activation band.
-            StartCamera = p.Y * 40 - 20 - 72.20034 - 800;
+            StartCamera = p.Y * MapWorld.TileSize - 20 - 72.20034 - 800;
             Reset();
         }
 
@@ -53,8 +53,8 @@ namespace AirstrikeStudio
             float v = 1 - u;
 
             return new PointF(
-                (v * v * v * a.X + 3 * v * v * u * a.BX + 3 * v * u * u * b.AX + u * u * u * b.X) * 40 + 20,
-                (v * v * v * a.Y + 3 * v * v * u * a.BY + 3 * v * u * u * b.AY + u * u * u * b.Y) * 40 + 20);
+                (v * v * v * a.X + 3 * v * v * u * a.BX + 3 * v * u * u * b.AX + u * u * u * b.X) * MapWorld.TileSizeF + 20,
+                (v * v * v * a.Y + 3 * v * v * u * a.BY + 3 * v * u * u * b.AY + u * u * u * b.Y) * MapWorld.TileSizeF + 20);
         }
 
         private void Build()
@@ -108,8 +108,8 @@ namespace AirstrikeStudio
         {
             Time = 0;
             Camera = StartCamera;
-            X = Object.X * 40 + 20;
-            Y = Object.Y * 40 - 20;
+            X = Object.X * MapWorld.TileSizeF + 20;
+            Y = Object.Y * MapWorld.TileSizeF - 20;
             Speed = 70;
             Wait = Math.Max(0, Object.Route[0].Value);
             State = 1;
@@ -193,7 +193,7 @@ namespace AirstrikeStudio
             MinimumSize = new Size(850, 600);
             BackColor = Color.FromArgb(22, 30, 39);
             ForeColor = Color.White;
-            Font = new Font("Segoe UI", 10);
+            Font = EditorTheme.Font("Segoe UI", 10);
             StartPosition = FormStartPosition.CenterParent;
 
             var header = new Label
@@ -272,7 +272,7 @@ namespace AirstrikeStudio
             g.SmoothingMode = SmoothingMode.AntiAlias;
 
             // Sample the route into screen points for auto-scaling.
-            var pts = new List<PointF> { new PointF(sim.Object.X * 40 + 20, sim.Object.Y * 40 - 20) };
+            var pts = new List<PointF> { new PointF(sim.Object.X * MapWorld.TileSizeF + 20, sim.Object.Y * MapWorld.TileSizeF - 20) };
             int segments = sim.Object.Link != 0 ? sim.Object.Route.Count : sim.Object.Route.Count - 1;
             for (int i = 0; i < segments * 100; i++) pts.Add(sim.Curve(i / 100f));
 
@@ -307,7 +307,7 @@ namespace AirstrikeStudio
             for (int i = 0; i < sim.Object.Route.Count; i++)
             {
                 var w = sim.Object.Route[i];
-                var p = screen(w.X * 40 + 20, w.Y * 40 + 20);
+                var p = screen(w.X * MapWorld.TileSizeF + 20, w.Y * MapWorld.TileSizeF + 20);
                 g.DrawString("WP " + (i + 1) + " / wait " + w.Value, Font, Brushes.White, p.X + 7, p.Y + 7);
             }
 

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Windows.Forms;
@@ -88,8 +88,8 @@ namespace AirstrikeStudio
 
             if (focus)
             {
-                CenterX = MapWorld.SpawnX(map.Objects[index].X) / 40;
-                CenterY = MapWorld.SpawnY(map.Objects[index].Y) / 40;
+                CenterX = MapWorld.SpawnX(map.Objects[index].X) / MapWorld.TileSize;
+                CenterY = MapWorld.SpawnY(map.Objects[index].Y) / MapWorld.TileSize;
             }
 
             NotifySelection();
@@ -128,8 +128,8 @@ namespace AirstrikeStudio
         public void FocusSelected()
         {
             if (SelectedIndex < 0 || SelectedIndex >= map.Objects.Count) return;
-            CenterX = MapWorld.SpawnX(map.Objects[SelectedIndex].X) / 40;
-            CenterY = MapWorld.SpawnY(map.Objects[SelectedIndex].Y) / 40;
+            CenterX = MapWorld.SpawnX(map.Objects[SelectedIndex].X) / MapWorld.TileSize;
+            CenterY = MapWorld.SpawnY(map.Objects[SelectedIndex].Y) / MapWorld.TileSize;
             Invalidate();
         }
 
@@ -315,39 +315,61 @@ namespace AirstrikeStudio
         /// Only the first part's box is used, since all parts share the same
         /// object index and their union is the object's full box.
         /// </summary>
+        private int hoveredObjectIndex = -1;
+
+        private void DrawWireBox(Rect3D b, float r, float g, float bl, float a)
+        {
+            if (b.IsEmpty) return;
+            glDisable(GL_TEXTURE_2D);
+            glDisable(GL_FOG);
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            glColor4f(r, g, bl, a);
+            glBegin(GL_LINES);
+
+            for (int axis = 0; axis < 3; axis++)
+            {
+                for (int i = 0; i < 4; i++)
+                {
+                    double[] lo = { b.X, b.Y, b.Z };
+                    double[] size = { b.SizeX, b.SizeY, b.SizeZ };
+
+                    lo[(axis + 1) % 3] += ((i & 1) != 0 ? size[(axis + 1) % 3] : 0);
+                    lo[(axis + 2) % 3] += ((i & 2) != 0 ? size[(axis + 2) % 3] : 0);
+                    glVertex3f((float)lo[0], (float)lo[1], (float)lo[2]);
+
+                    lo[axis] += size[axis];
+                    glVertex3f((float)lo[0], (float)lo[1], (float)lo[2]);
+                }
+            }
+
+            glEnd();
+            glDisable(GL_BLEND);
+        }
+
+        private void DrawHoverHighlight()
+        {
+            if (hoveredObjectIndex < 0 || hoveredObjectIndex >= map.Objects.Count) return;
+            if (TerrainMode || TileMode || PlacementPending || dragging) return;
+            if (SelectedObjects.Contains(hoveredObjectIndex)) return;
+
+            var bounds = Rect3D.Empty;
+            foreach (var pair in sceneryIds)
+            {
+                if (pair.Value == hoveredObjectIndex)
+                    bounds.Union(pair.Key.Bounds);
+            }
+            if (!bounds.IsEmpty)
+                DrawWireBox(bounds, 0.35f, 0.88f, 1.0f, 0.85f);
+        }
+
         private void DrawSelection()
         {
             if (SelectedIndex < 0) return;
 
-            foreach (var pair in sceneryIds)
-            {
-                if(!SelectedObjects.Contains(pair.Value)) continue;
-
-                var b = SelectionBounds();
-                glDisable(GL_TEXTURE_2D);
-                glDisable(GL_FOG);
-                glColor4f(1, 0.8f, 0.1f, 1);
-                glBegin(GL_LINES);
-
-                for (int axis = 0; axis < 3; axis++)
-                {
-                    for (int i = 0; i < 4; i++)
-                    {
-                        double[] lo   = { b.X, b.Y, b.Z };
-                        double[] size = { b.SizeX, b.SizeY, b.SizeZ };
-
-                        lo[(axis + 1) % 3] += ((i & 1) != 0 ? size[(axis + 1) % 3] : 0);
-                        lo[(axis + 2) % 3] += ((i & 2) != 0 ? size[(axis + 2) % 3] : 0);
-                        glVertex3f((float)lo[0], (float)lo[1], (float)lo[2]);
-
-                        lo[axis] += size[axis];
-                        glVertex3f((float)lo[0], (float)lo[1], (float)lo[2]);
-                    }
-                }
-
-                glEnd();
-                break; // one box per object
-            }
+            var b = SelectionBounds();
+            if (!b.IsEmpty)
+                DrawWireBox(b, 1f, 0.8f, 0.1f, 1f);
         }
     }
 }

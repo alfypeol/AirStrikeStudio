@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Windows.Media;
@@ -177,13 +177,13 @@ namespace AirstrikeStudio
         {
             if (rebuildTerrainCache || routeHeights == null)
             {
-                // ── 1. Build the terrain height cache ────────────────────────
-                var heights = new Dictionary<string, double>();
+                // ── 1. Build the flat O(1) terrain height grid (zero string allocations) ──
+                int minX = int.MaxValue, minY = int.MaxValue;
+                int maxX = int.MinValue, maxY = int.MinValue;
                 foreach (var child in scene.Children)
                 {
                     if (child is not GeometryModel3D g) continue;
                     if (sceneryIds.ContainsKey(g)) continue;
-
                     if (!(g.Geometry is MeshGeometry3D mesh)) continue;
                     if (!(g.Material is DiffuseMaterial mat)) continue;
                     if (TerrainViewer.IsWater(mat)) continue;
@@ -191,10 +191,45 @@ namespace AirstrikeStudio
 
                     foreach (var p in mesh.Positions)
                     {
-                        string key = ((int)Math.Round(p.X / 40)) + "," + ((int)Math.Round(p.Y / 40));
-                        if (!heights.ContainsKey(key))
-                            heights[key] = p.Z;
+                        int gx = (int)Math.Round(p.X / MapWorld.TileSize);
+                        int gy = (int)Math.Round(p.Y / MapWorld.TileSize);
+                        if (gx < minX) minX = gx;
+                        if (gx > maxX) maxX = gx;
+                        if (gy < minY) minY = gy;
+                        if (gy > maxY) maxY = gy;
                     }
+                }
+
+                if (minX <= maxX && minY <= maxY)
+                {
+                    int w = maxX - minX + 1;
+                    int h = maxY - minY + 1;
+                    var heights = new double[w * h];
+                    for (int i = 0; i < heights.Length; i++) heights[i] = double.NaN;
+
+                    foreach (var child in scene.Children)
+                    {
+                        if (child is not GeometryModel3D g) continue;
+                        if (sceneryIds.ContainsKey(g)) continue;
+                        if (!(g.Geometry is MeshGeometry3D mesh)) continue;
+                        if (!(g.Material is DiffuseMaterial mat)) continue;
+                        if (TerrainViewer.IsWater(mat)) continue;
+                        if (mesh.Positions.Count <= 4) continue;
+
+                        foreach (var p in mesh.Positions)
+                        {
+                            int gx = (int)Math.Round(p.X / MapWorld.TileSize) - minX;
+                            int gy = (int)Math.Round(p.Y / MapWorld.TileSize) - minY;
+                            int idx = gy * w + gx;
+                            if (double.IsNaN(heights[idx]))
+                                heights[idx] = p.Z;
+                        }
+                    }
+                    SetTerrainHeights(heights, minX, minY, w, h);
+                }
+                else
+                {
+                    SetTerrainHeights(new double[0], 0, 0, 0, 0);
                 }
 
                 // ── 2. Find the water surface Z (first water mesh) ───────────
@@ -212,8 +247,6 @@ namespace AirstrikeStudio
                     objectWaterZ = mesh.Positions[0].Z;
                     break;
                 }
-
-                routeHeights = heights;
             }
 
             // ── 3. Reset caches ──────────────────────────────────────────

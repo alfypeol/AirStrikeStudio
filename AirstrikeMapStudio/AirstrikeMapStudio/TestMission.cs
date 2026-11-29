@@ -88,8 +88,9 @@ namespace AirstrikeStudio
                     {
                         Read(out _, out originalBefore, out _);
                     }
-                    catch
+                    catch (Exception logEx)
                     {
+                        AppLog.Warn(logEx);
                         originalBefore = null;
                     }
                 }
@@ -150,8 +151,9 @@ namespace AirstrikeStudio
                 Read(out string label, out _, out _);
                 return label;
             }
-            catch
+            catch (Exception logEx)
             {
+                AppLog.Warn(logEx);
                 return "Unknown test mission";
             }
         }
@@ -263,8 +265,38 @@ namespace AirstrikeStudio
     /// </summary>
     public sealed class TestMissionDialog : Form
     {
-        private static int lastSelectedSlot = -1;
-        private static string customExecutable = null;
+        private readonly string dataFolder;
+        private readonly Func<bool> save;
+        private readonly Func<string> mapPath;
+        private readonly Func<string> environment;
+        private readonly Action<string> onMapCopied;
+        private readonly Func<string> launchGame;
+        private readonly Func<PointF?> getSelectedGrid;
+        private readonly TestMissionSession session;
+        private readonly MissionDocument document;
+
+        private string customExecutable;
+        private string detectedExe;
+        private bool exeFound;
+
+        private Panel mapWarningPanel;
+        private Label mapWarningText;
+        private ComboBox slots;
+        private CheckBox useEnvironment;
+        private Label exeLabel;
+        private CheckBox godModeCheck;
+        private CheckBox launch;
+        private CheckBox teleportCheck;
+        private Label lblX;
+        private NumericUpDown numX;
+        private Label lblY;
+        private NumericUpDown numY;
+        private Button useSelectedBtn;
+        private Button assign;
+        private Button launchNow;
+        private Button restore;
+        private Button clearLock;
+        private TextBox status;
 
         public TestMissionDialog(
             string dataFolder,
@@ -272,16 +304,39 @@ namespace AirstrikeStudio
             Func<string> mapPath,
             Func<string> environment,
             Action<string> onMapCopied = null,
-            Func<string> launchGame = null)
+            Func<string> launchGame = null,
+            Func<PointF?> getSelectedGrid = null)
         {
+            this.dataFolder = dataFolder;
+            this.save = save;
+            this.mapPath = mapPath;
+            this.environment = environment;
+            this.onMapCopied = onMapCopied;
+            this.launchGame = launchGame;
+            this.getSelectedGrid = getSelectedGrid;
+
             Text = "Temporary test mission";
             Width = 760;
-            Height = 540;
-            MinimumSize = new Size(680, 500);
+            Height = 590;
+            MinimumSize = new Size(680, 540);
             StartPosition = FormStartPosition.CenterParent;
 
-            var session  = new TestMissionSession(dataFolder);
-            var document = new MissionDocument(session.Levels);
+            var prefs = WorkspacePreferences.Read(WorkspacePreferences.DefaultPath);
+            string savedExeForFolder = prefs.GetTestGameExe(dataFolder);
+            if (!string.IsNullOrEmpty(savedExeForFolder) && File.Exists(savedExeForFolder))
+            {
+                customExecutable = savedExeForFolder;
+            }
+            else if (!string.IsNullOrEmpty(TestGameLauncher.CustomExecutablePath) && File.Exists(TestGameLauncher.CustomExecutablePath))
+            {
+                customExecutable = TestGameLauncher.CustomExecutablePath;
+            }
+
+            session = new TestMissionSession(dataFolder);
+            document = new MissionDocument(session.Levels);
+
+            detectedExe = customExecutable ?? TestGameLauncher.FindExecutable(dataFolder);
+            exeFound = !string.IsNullOrEmpty(detectedExe) && File.Exists(detectedExe);
 
             var flow = new FlowLayoutPanel
             {
@@ -293,19 +348,41 @@ namespace AirstrikeStudio
             };
             Controls.Add(flow);
 
-            var infoLabel = new Label
+            flow.Controls.Add(BuildInfoLabel());
+            flow.Controls.Add(BuildMapWarningPanel());
+            BuildSlotSelector(flow, prefs.TestMissionSlot);
+            flow.Controls.Add(BuildExeSelectorPanel());
+            BuildOptionsAndTeleportPanels(flow, prefs);
+            flow.Controls.Add(BuildActionButtons());
+
+            status = new TextBox
             {
                 Width = 710,
-                Height = 65,
-                Text = "Temporarily assign the open map to an in-game mission slot in levels.txt.\r\n" +
-                       "• You can edit the map and click 'Save map & reassign' repeatedly to iterate.\r\n" +
-                       "• When done testing, click 'Restore previous assignment' to return levels.txt to normal.\r\n" +
-                       "• Close does not restore automatically, so your test assignment stays active.",
+                Height = 130,
+                Multiline = true,
+                ReadOnly = true,
+                ScrollBars = ScrollBars.Vertical,
+                BackColor = SystemColors.Window,
             };
-            flow.Controls.Add(infoLabel);
+            flow.Controls.Add(status);
 
-            // Warning panel for maps outside data folder
-            var mapWarningPanel = new Panel
+            FormClosed += (s, e) => PersistTestPrefs();
+            RefreshStatus();
+        }
+
+        private static Label BuildInfoLabel() => new Label
+        {
+            Width = 710,
+            Height = 65,
+            Text = "Temporarily assign the open map to an in-game mission slot in levels.txt.\r\n" +
+                   "• You can edit the map and click 'Save map & reassign' repeatedly to iterate.\r\n" +
+                   "• When done testing, click 'Restore previous assignment' to return levels.txt to normal.\r\n" +
+                   "• Close does not restore automatically, so your test assignment stays active.",
+        };
+
+        private Panel BuildMapWarningPanel()
+        {
+            mapWarningPanel = new Panel
             {
                 Width = 710,
                 Height = 60,
@@ -313,7 +390,7 @@ namespace AirstrikeStudio
                 BorderStyle = BorderStyle.FixedSingle,
                 Visible = false,
             };
-            var mapWarningText = new Label
+            mapWarningText = new Label
             {
                 Location = new Point(8, 8),
                 Size = new Size(540, 42),
@@ -326,34 +403,32 @@ namespace AirstrikeStudio
                 Size = new Size(136, 32),
                 Text = "Save copy to data\\maps…",
             };
+            saveCopyBtn.Click += (s, e) => HandleSaveCopy();
+
             mapWarningPanel.Controls.Add(mapWarningText);
             mapWarningPanel.Controls.Add(saveCopyBtn);
-            flow.Controls.Add(mapWarningPanel);
+            return mapWarningPanel;
+        }
 
-            // Mission slot selector
-            var slotLabel = new Label { Text = "Target mission slot in levels.txt:", AutoSize = true, Margin = new Padding(0, 4, 0, 2) };
-            flow.Controls.Add(slotLabel);
+        private void BuildSlotSelector(FlowLayoutPanel flow, int savedSlot)
+        {
+            flow.Controls.Add(new Label { Text = "Target mission slot in levels.txt:", AutoSize = true, Margin = new Padding(0, 4, 0, 2) });
 
-            var slots = new ComboBox { Width = 710, DropDownStyle = ComboBoxStyle.DropDownList };
+            slots = new ComboBox { Width = 710, DropDownStyle = ComboBoxStyle.DropDownList };
             foreach (var entry in document.Entries)
                 slots.Items.Add(entry);
 
-            // Pre-select the assigned slot if session is active, or last used slot
             int activeSlot = session.FindAssignedSlot(document);
             if (activeSlot >= 0 && activeSlot < slots.Items.Count)
                 slots.SelectedIndex = activeSlot;
-            else if (lastSelectedSlot >= 0 && lastSelectedSlot < slots.Items.Count)
-                slots.SelectedIndex = lastSelectedSlot;
+            else if (savedSlot >= 0 && savedSlot < slots.Items.Count)
+                slots.SelectedIndex = savedSlot;
             else if (slots.Items.Count > 0)
                 slots.SelectedIndex = 0;
 
-            slots.SelectedIndexChanged += (s, e) =>
-            {
-                if (slots.SelectedIndex >= 0) lastSelectedSlot = slots.SelectedIndex;
-            };
             flow.Controls.Add(slots);
 
-            var useEnvironment = new CheckBox
+            useEnvironment = new CheckBox
             {
                 Text = "Use the open map's environment (terrain, water, fog, lighting)",
                 AutoSize = true,
@@ -362,11 +437,10 @@ namespace AirstrikeStudio
                 Margin = new Padding(0, 6, 0, 4),
             };
             flow.Controls.Add(useEnvironment);
+        }
 
-            // Game Executable Info & Selection
-            string detectedExe = customExecutable ?? TestGameLauncher.FindExecutable(dataFolder);
-            bool exeFound = !string.IsNullOrEmpty(detectedExe) && File.Exists(detectedExe);
-
+        private FlowLayoutPanel BuildExeSelectorPanel()
+        {
             var exePanel = new FlowLayoutPanel
             {
                 Width = 710,
@@ -376,29 +450,25 @@ namespace AirstrikeStudio
                 Margin = new Padding(0, 4, 0, 4),
             };
 
-            var exeLabel = new Label
+            exeLabel = new Label
             {
                 AutoSize = false,
                 Width = 560,
                 Height = 26,
                 TextAlign = ContentAlignment.MiddleLeft,
-                Text = exeFound
-                    ? "Game: " + Path.GetFileName(detectedExe) + (TestGameLauncher.IsOpenAirStrike(detectedExe) ? " [OpenAirStrike Native]" : " [Legacy Trilogy]") + " (" + detectedExe + ")"
-                    : "No game executable automatically found beside data folder.",
-                ForeColor = exeFound ? (TestGameLauncher.IsOpenAirStrike(detectedExe) ? Color.FromArgb(16, 120, 50) : Color.DarkGreen) : Color.DarkOrange,
             };
+            UpdateExeLabel();
 
-            var browseExeBtn = new Button
-            {
-                Text = "Browse game exe…",
-                AutoSize = true,
-            };
+            var browseExeBtn = new Button { Text = "Browse game exe…", AutoSize = true };
+            browseExeBtn.Click += (s, e) => BrowseGameExecutable();
 
             exePanel.Controls.Add(exeLabel);
             exePanel.Controls.Add(browseExeBtn);
-            flow.Controls.Add(exePanel);
+            return exePanel;
+        }
 
-            // Engine Mode & Options Panel
+        private void BuildOptionsAndTeleportPanels(FlowLayoutPanel flow, WorkspacePreferences prefs)
+        {
             var optionsPanel = new FlowLayoutPanel
             {
                 Width = 710,
@@ -408,7 +478,7 @@ namespace AirstrikeStudio
                 Margin = new Padding(0, 2, 0, 4),
             };
 
-            var godModeCheck = new CheckBox
+            godModeCheck = new CheckBox
             {
                 Text = "God Mode (Invulnerable player for rapid testing)",
                 AutoSize = true,
@@ -417,7 +487,7 @@ namespace AirstrikeStudio
             };
 
             bool canLaunch = launchGame != null || exeFound;
-            var launch = new CheckBox
+            launch = new CheckBox
             {
                 Text = "Launch / focus game after assigning",
                 AutoSize = true,
@@ -430,348 +500,407 @@ namespace AirstrikeStudio
             optionsPanel.Controls.Add(launch);
             flow.Controls.Add(optionsPanel);
 
-            browseExeBtn.Click += (s, e) =>
+            bool isOpenAirStrike = exeFound && TestGameLauncher.IsOpenAirStrike(detectedExe);
+            var teleportPanel = new FlowLayoutPanel
             {
-                using (var ofd = new OpenFileDialog
-                {
-                    Title = "Select AirStrike Game Executable",
-                    Filter = "Game Executable (*.exe)|*.exe|All Files (*.*)|*.*",
-                    InitialDirectory = !string.IsNullOrEmpty(detectedExe) ? Path.GetDirectoryName(detectedExe) : dataFolder,
-                })
-                {
-                    if (ofd.ShowDialog(this) == DialogResult.OK)
-                    {
-                        customExecutable = ofd.FileName;
-                        TestGameLauncher.CustomExecutablePath = customExecutable;
-                        detectedExe = customExecutable;
-                        exeFound = true;
-                        exeLabel.Text = "Game: " + Path.GetFileName(detectedExe) + (TestGameLauncher.IsOpenAirStrike(detectedExe) ? " [OpenAirStrike Native]" : " [Legacy Trilogy]") + " (" + detectedExe + ")";
-                        exeLabel.ForeColor = TestGameLauncher.IsOpenAirStrike(detectedExe) ? Color.FromArgb(16, 120, 50) : Color.DarkGreen;
-                        launch.Enabled = true;
-                        launch.Checked = true;
-                    }
-                }
+                Width = 710,
+                Height = 32,
+                FlowDirection = FlowDirection.LeftToRight,
+                WrapContents = false,
+                Margin = new Padding(0, 2, 0, 4),
             };
 
-            // Buttons
+            teleportCheck = new CheckBox
+            {
+                Text = "Teleport player to Grid (OpenAirStrike):",
+                AutoSize = true,
+                Checked = prefs.TestTeleportEnabled,
+                Enabled = isOpenAirStrike,
+                Margin = new Padding(0, 5, 8, 0),
+            };
+
+            lblX = new Label { Text = "X:", AutoSize = true, Margin = new Padding(0, 6, 2, 0), Enabled = isOpenAirStrike };
+            numX = new NumericUpDown
+            {
+                Minimum = 0,
+                Maximum = 500,
+                DecimalPlaces = 1,
+                Increment = 1m,
+                Width = 68,
+                Value = Math.Max(0m, Math.Min(500m, (decimal)Math.Round(prefs.TestTeleportX, 1))),
+                Enabled = isOpenAirStrike && prefs.TestTeleportEnabled,
+                Margin = new Padding(0, 2, 8, 0),
+            };
+
+            lblY = new Label { Text = "Y:", AutoSize = true, Margin = new Padding(0, 6, 2, 0), Enabled = isOpenAirStrike };
+            numY = new NumericUpDown
+            {
+                Minimum = 0,
+                Maximum = 4000,
+                DecimalPlaces = 1,
+                Increment = 5m,
+                Width = 74,
+                Value = Math.Max(0m, Math.Min(4000m, (decimal)Math.Round(prefs.TestTeleportY, 1))),
+                Enabled = isOpenAirStrike && prefs.TestTeleportEnabled,
+                Margin = new Padding(0, 2, 10, 0),
+            };
+
+            useSelectedBtn = new Button
+            {
+                Text = "Use Selected Object",
+                AutoSize = true,
+                Enabled = isOpenAirStrike && getSelectedGrid != null && getSelectedGrid().HasValue,
+                Margin = new Padding(0, 1, 0, 0),
+            };
+
+            teleportCheck.CheckedChanged += (s, e) => UpdateTeleportEnable();
+            useSelectedBtn.Click += (s, e) =>
+            {
+                var pt = getSelectedGrid?.Invoke();
+                if (!pt.HasValue) return;
+                teleportCheck.Checked = true;
+                numX.Value = Math.Max(numX.Minimum, Math.Min(numX.Maximum, (decimal)Math.Round(pt.Value.X, 1)));
+                numY.Value = Math.Max(numY.Minimum, Math.Min(numY.Maximum, (decimal)Math.Round(pt.Value.Y, 1)));
+            };
+
+            teleportPanel.Controls.AddRange(new Control[] { teleportCheck, lblX, numX, lblY, numY, useSelectedBtn });
+            flow.Controls.Add(teleportPanel);
+        }
+
+        private FlowLayoutPanel BuildActionButtons()
+        {
             var buttons = new FlowLayoutPanel { Width = 710, Height = 38, Margin = new Padding(0, 6, 0, 4) };
-            var assign = new Button { Text = "Save map and assign", AutoSize = true };
-            var launchNow = new Button { Text = "Launch / focus game", AutoSize = true, Enabled = exeFound };
+            assign = new Button { Text = "Save map and assign", AutoSize = true };
+            launchNow = new Button { Text = "Launch / focus game", AutoSize = true, Enabled = exeFound || launchGame != null };
             var verifyHeadlessBtn = new Button
             {
                 Text = "🔍 Verify Map (Headless)…",
                 AutoSize = true,
                 BackColor = Color.FromArgb(240, 249, 255),
             };
-            var restore = new Button { Text = "Restore previous assignment", AutoSize = true };
-            var clearLock = new Button { Text = "Clear session lock", AutoSize = true, Visible = false };
+            restore = new Button { Text = "Restore previous assignment", AutoSize = true };
+            clearLock = new Button { Text = "Clear session lock", AutoSize = true, Visible = false };
             var close = new Button { Text = "Close", DialogResult = DialogResult.Cancel };
 
-            verifyHeadlessBtn.Click += (s, e) =>
+            assign.Click += (s, e) => HandleAssign();
+            launchNow.Click += (s, e) => LaunchAndMonitor(reportFailureInStatusOnly: false);
+            verifyHeadlessBtn.Click += (s, e) => HandleVerifyHeadless();
+            restore.Click += (s, e) => HandleRestore();
+            clearLock.Click += (s, e) => HandleClearLock();
+
+            buttons.Controls.AddRange(new Control[] { assign, launchNow, verifyHeadlessBtn, restore, clearLock, close });
+            CancelButton = close;
+            return buttons;
+        }
+
+        private void UpdateExeLabel()
+        {
+            exeLabel.Text = exeFound
+                ? "Game: " + Path.GetFileName(detectedExe) + (TestGameLauncher.IsOpenAirStrike(detectedExe) ? " [OpenAirStrike Native]" : " [Legacy Trilogy]") + " (" + detectedExe + ")"
+                : "No game executable automatically found beside data folder.";
+            exeLabel.ForeColor = exeFound
+                ? (TestGameLauncher.IsOpenAirStrike(detectedExe) ? Color.FromArgb(16, 120, 50) : Color.DarkGreen)
+                : Color.DarkOrange;
+        }
+
+        private void UpdateTeleportEnable()
+        {
+            bool oas = exeFound && TestGameLauncher.IsOpenAirStrike(detectedExe);
+            teleportCheck.Enabled = oas;
+            lblX.Enabled = oas;
+            lblY.Enabled = oas;
+            numX.Enabled = oas && teleportCheck.Checked;
+            numY.Enabled = oas && teleportCheck.Checked;
+            useSelectedBtn.Enabled = oas && getSelectedGrid != null && getSelectedGrid().HasValue;
+        }
+
+        private void PersistTestPrefs()
+        {
+            int slot = slots != null ? slots.SelectedIndex : -1;
+            string exe = customExecutable ?? "";
+            bool tpOn = teleportCheck != null && teleportCheck.Checked;
+            double tpX = numX != null ? (double)numX.Value : 16.0;
+            double tpY = numY != null ? (double)numY.Value : 0.0;
+
+            WorkspacePreferences.Update(p =>
+            {
+                if (slot >= 0) p.TestMissionSlot = slot;
+                if (!string.IsNullOrEmpty(exe)) p.SetTestGameExe(dataFolder, exe);
+                p.TestTeleportEnabled = tpOn;
+                p.TestTeleportX = tpX;
+                p.TestTeleportY = tpY;
+            });
+        }
+
+        private void BrowseGameExecutable()
+        {
+            using (var ofd = new OpenFileDialog
+            {
+                Title = "Select AirStrike Game Executable",
+                Filter = "Game Executable (*.exe)|*.exe|All Files (*.*)|*.*",
+                InitialDirectory = !string.IsNullOrEmpty(detectedExe) ? Path.GetDirectoryName(detectedExe) : dataFolder,
+            })
+            {
+                if (ofd.ShowDialog(this) != DialogResult.OK) return;
+                customExecutable = ofd.FileName;
+                detectedExe = customExecutable;
+                exeFound = true;
+                UpdateExeLabel();
+                launch.Enabled = true;
+                launch.Checked = true;
+                launchNow.Enabled = true;
+                UpdateTeleportEnable();
+                PersistTestPrefs();
+            }
+        }
+
+        private void CheckMapLocation()
+        {
+            string currentPath = mapPath();
+            bool inside = MissionSettings.IsInsideDataFolder(dataFolder, currentPath);
+            if (!inside)
+            {
+                mapWarningPanel.Visible = true;
+                mapWarningText.Text = "Current map is saved outside the game's data folder:\r\n" +
+                                      (string.IsNullOrEmpty(currentPath) ? "(Unsaved map)" : currentPath) +
+                                      "\r\nThe game engine requires test maps inside: " + Path.Combine(dataFolder, "maps");
+                assign.Enabled = false;
+            }
+            else
+            {
+                mapWarningPanel.Visible = false;
+                assign.Enabled = slots.Items.Count > 0;
+            }
+        }
+
+        private void RefreshStatus()
+        {
+            bool active = session.Active;
+            assign.Text = active ? "Save map & reassign" : "Save map and assign";
+            restore.Enabled = active;
+            clearLock.Visible = active;
+            CheckMapLocation();
+
+            if (active)
             {
                 try
                 {
-                    Validate();
-                    if (!save()) return;
-                    using (var dlg = new HeadlessVerificationDialog(dataFolder, mapPath(), slots.SelectedIndex, detectedExe))
-                    {
-                        dlg.ShowDialog(this);
-                    }
+                    status.Text =
+                        "Temporary test assignment is ACTIVE for " + session.Description() + ".\r\n" +
+                        "• Make map changes and click 'Save map & reassign' anytime to update.\r\n" +
+                        "• Click 'Restore previous assignment' when finished testing.\r\n" +
+                        "Session journal: " + session.Journal;
                 }
                 catch (Exception ex)
                 {
-                    MessageBox.Show(this, "Headless verification failed: " + ex.Message, "Verification Error");
+                    status.Text = ex.Message + "\r\nRecord retained: " + session.Journal;
                 }
-            };
-
-            buttons.Controls.AddRange(new Control[] { assign, launchNow, verifyHeadlessBtn, restore, clearLock, close });
-            flow.Controls.Add(buttons);
-            CancelButton = close;
-
-            var status = new TextBox
+            }
+            else
             {
-                Width = 710,
-                Height = 130,
-                Multiline = true,
-                ReadOnly = true,
-                ScrollBars = ScrollBars.Vertical,
-                BackColor = SystemColors.Window,
-            };
-            flow.Controls.Add(status);
+                status.Text =
+                    "No temporary test assignment active. Selecting 'Save map and assign' will " +
+                    "preserve original levels.txt bytes for clean restoration.";
+            }
+        }
 
-            Action checkMapLocation = () =>
+        private void HandleSaveCopy()
+        {
+            string mapsDir = Path.Combine(dataFolder, "maps");
+            if (!Directory.Exists(mapsDir)) Directory.CreateDirectory(mapsDir);
+
+            string originalName = Path.GetFileName(mapPath());
+            if (string.IsNullOrEmpty(originalName)) originalName = "test_map.hsc";
+
+            using (var sfd = new SaveFileDialog
             {
-                string currentPath = mapPath();
-                bool inside = MissionSettings.IsInsideDataFolder(dataFolder, currentPath);
-                if (!inside)
-                {
-                    mapWarningPanel.Visible = true;
-                    mapWarningText.Text = "Current map is saved outside the game's data folder:\r\n" +
-                                          (string.IsNullOrEmpty(currentPath) ? "(Unsaved map)" : currentPath) +
-                                          "\r\nThe game engine requires test maps inside: " + Path.Combine(dataFolder, "maps");
-                    assign.Enabled = false;
-                }
-                else
-                {
-                    mapWarningPanel.Visible = false;
-                    assign.Enabled = slots.Items.Count > 0;
-                }
-            };
-
-            saveCopyBtn.Click += (s, e) =>
+                Title = "Save Map Copy inside Game maps Folder",
+                Filter = "Airstrike map (*.hsc)|*.hsc",
+                InitialDirectory = mapsDir,
+                FileName = originalName,
+                OverwritePrompt = true,
+            })
             {
-                string mapsDir = Path.Combine(dataFolder, "maps");
-                if (!Directory.Exists(mapsDir)) Directory.CreateDirectory(mapsDir);
-
-                string originalName = Path.GetFileName(mapPath());
-                if (string.IsNullOrEmpty(originalName)) originalName = "test_map.hsc";
-
-                using (var sfd = new SaveFileDialog
-                {
-                    Title = "Save Map Copy inside Game maps Folder",
-                    Filter = "Airstrike map (*.hsc)|*.hsc",
-                    InitialDirectory = mapsDir,
-                    FileName = originalName,
-                    OverwritePrompt = true,
-                })
-                {
-                    if (sfd.ShowDialog(this) == DialogResult.OK)
-                    {
-                        try
-                        {
-                            if (save())
-                            {
-                                File.Copy(mapPath(), sfd.FileName, true);
-                                if (onMapCopied != null) onMapCopied(sfd.FileName);
-                                status.AppendText("\r\nSaved map copy to: " + sfd.FileName);
-                                checkMapLocation();
-                            }
-                        }
-                        catch (Exception ex)
-                        {
-                            MessageBox.Show(this, "Failed to copy map: " + ex.Message, "Error");
-                        }
-                    }
-                }
-            };
-
-            Action refresh = () =>
-            {
-                bool active = session.Active;
-                assign.Text = active ? "Save map & reassign" : "Save map and assign";
-                restore.Enabled = active;
-                clearLock.Visible = active;
-                checkMapLocation();
-
-                if (active)
-                {
-                    try
-                    {
-                        status.Text =
-                            "Temporary test assignment is ACTIVE for " + session.Description() + ".\r\n" +
-                            "• Make map changes and click 'Save map & reassign' anytime to update.\r\n" +
-                            "• Click 'Restore previous assignment' when finished testing.\r\n" +
-                            "Session journal: " + session.Journal;
-                    }
-                    catch (Exception ex)
-                    {
-                        status.Text = ex.Message + "\r\nRecord retained: " + session.Journal;
-                    }
-                }
-                else
-                {
-                    status.Text =
-                        "No temporary test assignment active. Selecting 'Save map and assign' will " +
-                        "preserve original levels.txt bytes for clean restoration.";
-                }
-            };
-
-            assign.Click += (s, e) =>
-            {
+                if (sfd.ShowDialog(this) != DialogResult.OK) return;
                 try
                 {
-                    Validate();
                     if (!save()) return;
-
-                    string currentMap = mapPath();
-                    if (!MissionSettings.IsInsideDataFolder(dataFolder, currentMap))
-                    {
-                        MessageBox.Show(this,
-                            "The map file must be inside the game's data folder:\r\n" + dataFolder +
-                            "\r\nPlease use 'Save copy to data\\maps…' first.",
-                            "Map Outside Data Folder");
-                        return;
-                    }
-
-                    session.Begin(dataFolder, currentMap, slots.SelectedIndex,
-                                  useEnvironment.Checked ? environment() : null);
-                    refresh();
-                    status.AppendText("\r\nSuccessfully assigned map to mission slot [" + slots.SelectedIndex + "].");
+                    File.Copy(mapPath(), sfd.FileName, true);
+                    onMapCopied?.Invoke(sfd.FileName);
+                    status.AppendText("\r\nSaved map copy to: " + sfd.FileName);
+                    CheckMapLocation();
                 }
-                catch (Exception error)
+                catch (Exception ex)
                 {
-                    refresh();
-                    MessageBox.Show(this, error.Message, "Test mission was not assigned");
+                    MessageBox.Show(this, "Failed to copy map: " + ex.Message, "Error");
+                }
+            }
+        }
+
+        private void HandleVerifyHeadless()
+        {
+            try
+            {
+                Validate();
+                if (!save()) return;
+                using (var dlg = new HeadlessVerificationDialog(dataFolder, mapPath(), slots.SelectedIndex, detectedExe))
+                {
+                    dlg.ShowDialog(this);
+                }
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "Headless verification failed: " + ex.Message, "Verification Error");
+            }
+        }
+
+        private void HandleAssign()
+        {
+            try
+            {
+                Validate();
+                if (!save()) return;
+
+                string currentMap = mapPath();
+                if (!MissionSettings.IsInsideDataFolder(dataFolder, currentMap))
+                {
+                    MessageBox.Show(this,
+                        "The map file must be inside the game's data folder:\r\n" + dataFolder +
+                        "\r\nPlease use 'Save copy to data\\maps…' first.",
+                        "Map Outside Data Folder");
                     return;
                 }
 
-                Action executeLaunch = () =>
+                session.Begin(dataFolder, currentMap, slots.SelectedIndex,
+                              useEnvironment.Checked ? environment() : null);
+                PersistTestPrefs();
+                RefreshStatus();
+                status.AppendText("\r\nSuccessfully assigned map to mission slot [" + slots.SelectedIndex + "].");
+            }
+            catch (Exception error)
+            {
+                RefreshStatus();
+                MessageBox.Show(this, error.Message, "Test mission was not assigned");
+                return;
+            }
+
+            if (launch.Checked)
+                LaunchAndMonitor(reportFailureInStatusOnly: true);
+        }
+
+        private void LaunchAndMonitor(bool reportFailureInStatusOnly)
+        {
+            try
+            {
+                string targetExe = customExecutable ?? TestGameLauncher.FindExecutable(dataFolder);
+                string launchResult;
+                Process proc = null;
+
+                if (launchGame != null)
+                {
+                    launchResult = launchGame();
+                }
+                else
+                {
+                    PointF? startGrid = (teleportCheck.Enabled && teleportCheck.Checked)
+                        ? new PointF((float)numX.Value, (float)numY.Value)
+                        : (PointF?)null;
+                    proc = TestGameLauncher.LaunchProcess(
+                        dataFolder, targetExe, out launchResult,
+                        slots.SelectedIndex, godModeCheck.Checked, startGrid);
+                }
+
+                status.AppendText("\r\n" + launchResult);
+                if (proc == null) return;
+
+                // Minimize editor and dialog during gameplay to eliminate GPU/CPU contention
+                if (Owner != null) Owner.WindowState = FormWindowState.Minimized;
+                WindowState = FormWindowState.Minimized;
+
+                proc.EnableRaisingEvents = true;
+                proc.Exited += (sProc, eProc) =>
                 {
                     try
                     {
-                        string targetExe = customExecutable ?? TestGameLauncher.FindExecutable(dataFolder);
-                        string launchResult;
-                        Process proc = null;
-                        if (launchGame != null)
+                        if (IsDisposed || !IsHandleCreated) return;
+                        BeginInvoke((Action)(() =>
                         {
-                            launchResult = launchGame();
-                        }
-                        else
-                        {
-                            proc = TestGameLauncher.LaunchProcess(dataFolder, targetExe, out launchResult, slots.SelectedIndex, godModeCheck.Checked);
-                        }
-                        status.AppendText("\r\n" + launchResult);
-
-                        if (proc != null)
-                        {
-                            // Minimize editor and dialog during gameplay to eliminate GPU/CPU contention
-                            if (this.Owner != null)
-                                this.Owner.WindowState = FormWindowState.Minimized;
-                            this.WindowState = FormWindowState.Minimized;
-
-                            proc.EnableRaisingEvents = true;
-                            proc.Exited += (sProc, eProc) =>
-                            {
-                                try
-                                {
-                                    this.BeginInvoke((Action)(() =>
-                                    {
-                                        if (this.WindowState == FormWindowState.Minimized)
-                                            this.WindowState = FormWindowState.Normal;
-                                        if (this.Owner != null && this.Owner.WindowState == FormWindowState.Minimized)
-                                            this.Owner.WindowState = FormWindowState.Normal;
-                                        this.Activate();
-                                        refresh();
-                                    }));
-                                }
-                                catch (Exception logEx) { AppLog.Warn(logEx); }
-                            };
-                        }
+                            if (IsDisposed) return;
+                            if (WindowState == FormWindowState.Minimized)
+                                WindowState = FormWindowState.Normal;
+                            if (Owner != null && !Owner.IsDisposed && Owner.WindowState == FormWindowState.Minimized)
+                                Owner.WindowState = FormWindowState.Normal;
+                            Activate();
+                            RefreshStatus();
+                        }));
                     }
-                    catch (Exception error)
-                    {
-                        status.AppendText(
-                            "\r\nMission assigned, but the game could not be launched: " +
-                            error.Message +
-                            " Start it manually or restore the previous assignment.");
-                    }
+                    catch (Exception logEx) { AppLog.Warn(logEx); }
                 };
-
-                if (launch.Checked)
-                {
-                    executeLaunch();
-                }
-            };
-
-            launchNow.Click += (s, e) =>
+            }
+            catch (Exception error)
             {
-                try
+                if (reportFailureInStatusOnly)
                 {
-                    string targetExe = customExecutable ?? TestGameLauncher.FindExecutable(dataFolder);
-                    string launchResult;
-                    Process proc = null;
-                    if (launchGame != null)
-                    {
-                        launchResult = launchGame();
-                    }
-                    else
-                    {
-                        proc = TestGameLauncher.LaunchProcess(dataFolder, targetExe, out launchResult, slots.SelectedIndex, godModeCheck.Checked);
-                    }
-                    status.AppendText("\r\n" + launchResult);
-
-                    if (proc != null)
-                    {
-                        if (this.Owner != null)
-                            this.Owner.WindowState = FormWindowState.Minimized;
-                        this.WindowState = FormWindowState.Minimized;
-
-                        proc.EnableRaisingEvents = true;
-                        proc.Exited += (sProc, eProc) =>
-                        {
-                            try
-                            {
-                                this.BeginInvoke((Action)(() =>
-                                {
-                                    if (this.WindowState == FormWindowState.Minimized)
-                                        this.WindowState = FormWindowState.Normal;
-                                    if (this.Owner != null && this.Owner.WindowState == FormWindowState.Minimized)
-                                        this.Owner.WindowState = FormWindowState.Normal;
-                                    this.Activate();
-                                    refresh();
-                                }));
-                            }
-                            catch (Exception logEx) { AppLog.Warn(logEx); }
-                        };
-                    }
+                    status.AppendText(
+                        "\r\nMission assigned, but the game could not be launched: " +
+                        error.Message +
+                        " Start it manually or restore the previous assignment.");
                 }
-                catch (Exception error)
+                else
                 {
                     MessageBox.Show(this, error.Message, "Could not launch game");
                 }
-            };
+            }
+        }
 
-            restore.Click += (s, e) =>
+        private void HandleRestore()
+        {
+            try
             {
-                try
-                {
-                    session.Restore(force: false);
-                    refresh();
-                    status.Text = "Previous mission file restored exactly. Original levels.txt restored.";
-                }
-                catch (InvalidOperationException error)
-                {
-                    var choice = MessageBox.Show(this,
-                        error.Message + "\r\n\r\n" +
-                        "Click 'Yes' to FORCE RESTORE the original pre-test backup (overwriting external changes),\r\n" +
-                        "or 'No' to KEEP the current levels.txt and simply end the test session.",
-                        "External Changes Detected",
-                        MessageBoxButtons.YesNoCancel,
-                        MessageBoxIcon.Warning);
-
-                    if (choice == DialogResult.Yes)
-                    {
-                        session.Restore(force: true);
-                        refresh();
-                        status.Text = "Force restored original levels.txt from session backup.";
-                    }
-                    else if (choice == DialogResult.No)
-                    {
-                        session.ClearSession();
-                        refresh();
-                        status.Text = "Test session cleared. External changes to levels.txt were kept.";
-                    }
-                }
-                catch (Exception error)
-                {
-                    MessageBox.Show(this, error.Message, "Restore was not completed");
-                }
-            };
-
-            clearLock.Click += (s, e) =>
+                session.Restore(force: false);
+                RefreshStatus();
+                status.Text = "Previous mission file restored exactly. Original levels.txt restored.";
+            }
+            catch (InvalidOperationException error)
             {
-                if (MessageBox.Show(this,
-                    "Clear the active session lock file? This will reset the test state without altering levels.txt.",
-                    "Confirm Clear Lock",
-                    MessageBoxButtons.YesNo,
-                    MessageBoxIcon.Question) == DialogResult.Yes)
+                var choice = MessageBox.Show(this,
+                    error.Message + "\r\n\r\n" +
+                    "Click 'Yes' to FORCE RESTORE the original pre-test backup (overwriting external changes),\r\n" +
+                    "or 'No' to KEEP the current levels.txt and simply end the test session.",
+                    "External Changes Detected",
+                    MessageBoxButtons.YesNoCancel,
+                    MessageBoxIcon.Warning);
+
+                if (choice == DialogResult.Yes)
+                {
+                    session.Restore(force: true);
+                    RefreshStatus();
+                    status.Text = "Force restored original levels.txt from session backup.";
+                }
+                else if (choice == DialogResult.No)
                 {
                     session.ClearSession();
-                    refresh();
+                    RefreshStatus();
+                    status.Text = "Test session cleared. External changes to levels.txt were kept.";
                 }
-            };
+            }
+            catch (Exception error)
+            {
+                MessageBox.Show(this, error.Message, "Restore was not completed");
+            }
+        }
 
-            refresh();
+        private void HandleClearLock()
+        {
+            if (MessageBox.Show(this,
+                "Clear the active session lock file? This will reset the test state without altering levels.txt.",
+                "Confirm Clear Lock",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Question) == DialogResult.Yes)
+            {
+                session.ClearSession();
+                RefreshStatus();
+            }
         }
     }
 
@@ -799,7 +928,9 @@ namespace AirstrikeStudio
                 () => !dirty && file.Length > 0 || Save(false),
                 () => file,
                 () => MissionPreset.Resolve(assets.Root, file, environmentOverride),
-                newMapPath => { file = newMapPath; }))
+                newMapPath => { file = newMapPath; },
+                null,
+                () => { var p = Selected(); return p != null ? new PointF(p.X, p.Y) : (PointF?)null; }))
             {
                 dialog.ShowDialog(owner);
             }
@@ -873,7 +1004,7 @@ namespace AirstrikeStudio
             statusBanner = new Label
             {
                 Dock = DockStyle.Fill,
-                Font = new Font("Segoe UI", 12f, FontStyle.Bold),
+                Font = EditorTheme.Font("Segoe UI", 12f, FontStyle.Bold),
                 TextAlign = ContentAlignment.MiddleLeft,
                 Text = "Running headless verification…",
                 ForeColor = Color.FromArgb(71, 85, 105),
@@ -886,7 +1017,7 @@ namespace AirstrikeStudio
                 Multiline = true,
                 ReadOnly = true,
                 ScrollBars = ScrollBars.Both,
-                Font = new Font("Consolas", 9.5f),
+                Font = EditorTheme.Font("Consolas", 9.5f),
                 WordWrap = false,
                 BackColor = Color.FromArgb(255, 255, 255),
             };
@@ -912,17 +1043,17 @@ namespace AirstrikeStudio
             };
 
             var rerunBtn = new Button { Text = "🔄 Re-run Check (60 frames)", AutoSize = true, Height = 30 };
-            rerunBtn.Click += (s, e) => RunAudit();
 
             var testInGameBtn = new Button
             {
                 Text = "▶ Test in Game (F6)",
                 AutoSize = true,
                 Height = 30,
-                Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+                Font = EditorTheme.Font("Segoe UI", 9f, FontStyle.Bold),
                 BackColor = Color.FromArgb(220, 252, 231),
                 ForeColor = Color.FromArgb(22, 101, 52),
             };
+            rerunBtn.Click += (s, e) => RunAuditAsync(rerunBtn, testInGameBtn);
             testInGameBtn.Click += (s, e) =>
             {
                 try
@@ -943,50 +1074,57 @@ namespace AirstrikeStudio
             Controls.Add(topPanel);
             Controls.Add(bottomFlow);
 
-            Shown += (s, e) => RunAudit();
+            Shown += (s, e) => RunAuditAsync(rerunBtn, testInGameBtn);
         }
 
-        private void RunAudit()
+        private async void RunAuditAsync(Button rerunBtn, Button testInGameBtn)
         {
+            if (rerunBtn != null) rerunBtn.Enabled = false;
+            if (testInGameBtn != null) testInGameBtn.Enabled = false;
             statusBanner.Text = "Running 60-frame headless verification in OpenAirStrike…";
             statusBanner.ForeColor = Color.FromArgb(30, 41, 59);
             topPanel.BackColor = Color.FromArgb(241, 245, 249);
             reportBox.Text = "Running verification simulation… please wait.";
-            Application.DoEvents();
 
-            bool passed = false;
-            string report;
-            TestMissionSession tempSession = null;
-            try
+            string report = await System.Threading.Tasks.Task.Run(() =>
             {
-                if (!string.IsNullOrEmpty(mapPath) && File.Exists(mapPath))
+                TestMissionSession tempSession = null;
+                try
                 {
-                    var probe = new TestMissionSession(dataFolder);
-                    if (!probe.Active)
+                    if (!string.IsNullOrEmpty(mapPath) && File.Exists(mapPath))
                     {
-                        probe.Begin(dataFolder, mapPath, missionSlot, null);
-                        tempSession = probe;
+                        var probe = new TestMissionSession(dataFolder);
+                        if (!probe.Active)
+                        {
+                            probe.Begin(dataFolder, mapPath, missionSlot, null);
+                            tempSession = probe;
+                        }
+                    }
+
+                    TestGameLauncher.RunHeadlessVerification(
+                        dataFolder,
+                        missionSlot,
+                        out string auditReport,
+                        customExe,
+                        frames: 60);
+                    return auditReport;
+                }
+                catch (Exception ex)
+                {
+                    return "Verification setup error: " + ex.Message;
+                }
+                finally
+                {
+                    if (tempSession != null)
+                    {
+                        try { tempSession.Restore(); } catch (Exception logEx) { AppLog.Warn(logEx); }
                     }
                 }
+            });
 
-                passed = TestGameLauncher.RunHeadlessVerification(
-                    dataFolder,
-                    missionSlot,
-                    out report,
-                    customExe,
-                    frames: 60);
-            }
-            catch (Exception ex)
-            {
-                report = "Verification setup error: " + ex.Message;
-            }
-            finally
-            {
-                if (tempSession != null)
-                {
-                    try { tempSession.Restore(); } catch (Exception logEx) { AppLog.Warn(logEx); }
-                }
-            }
+            if (IsDisposed) return;
+            if (rerunBtn != null) rerunBtn.Enabled = true;
+            if (testInGameBtn != null) testInGameBtn.Enabled = true;
 
             reportBox.Text = report;
 
@@ -1231,13 +1369,14 @@ namespace AirstrikeStudio
                 string studioExe = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "as3d_game.exe");
                 if (File.Exists(studioExe)) return studioExe;
 
-                // 4. Check known modded / native win64 build location
-                if (File.Exists(@"E:\AirStrike3D_Modded_Native_Win64\as3d_game.exe"))
-                    return @"E:\AirStrike3D_Modded_Native_Win64\as3d_game.exe";
+                // 4. Optional environment variable override (portable, no machine-specific paths)
+                string envExe = Environment.GetEnvironmentVariable("AS3D_GAME_EXE");
+                if (!string.IsNullOrEmpty(envExe) && File.Exists(envExe))
+                    return envExe;
             }
-            catch
+            catch (Exception logEx)
             {
-                // Directory access failure
+                AppLog.Warn(logEx);
             }
 
             return null;
@@ -1261,7 +1400,7 @@ namespace AirstrikeStudio
             return "AirStrike3D.exe";
         }
 
-        public static ProcessStartInfo StartInfo(string dataFolder, string explicitExe = null, int? missionSlot = null, bool godMode = true)
+        public static ProcessStartInfo StartInfo(string dataFolder, string explicitExe = null, int? missionSlot = null, bool godMode = true, PointF? startGrid = null, bool testMissionMode = true)
         {
             string executable = explicitExe ?? FindExecutable(dataFolder) ?? Executable(dataFolder);
             if (!File.Exists(executable))
@@ -1283,8 +1422,12 @@ namespace AirstrikeStudio
                     args.AppendFormat("--data \"{0}\"", gameRoot);
                 if (missionSlot.HasValue && missionSlot.Value >= 0)
                     args.AppendFormat(" --level {0}", missionSlot.Value + 1);
+                if (testMissionMode)
+                    args.Append(" --test-mission");
                 if (godMode)
                     args.Append(" --god");
+                if (startGrid.HasValue)
+                    args.AppendFormat(System.Globalization.CultureInfo.InvariantCulture, " --start-grid {0:0.##},{1:0.##}", startGrid.Value.X, startGrid.Value.Y);
 
                 psi.Arguments = args.ToString().Trim();
                 psi.UseShellExecute = true;
@@ -1305,12 +1448,12 @@ namespace AirstrikeStudio
 
         public static Process LaunchProcess(string dataFolder, string explicitExe, out string message)
         {
-            return LaunchProcess(dataFolder, explicitExe, out message, null, true);
+            return LaunchProcess(dataFolder, explicitExe, out message, null, true, null);
         }
 
-        public static Process LaunchProcess(string dataFolder, string explicitExe, out string message, int? missionSlot, bool godMode)
+        public static Process LaunchProcess(string dataFolder, string explicitExe, out string message, int? missionSlot, bool godMode, PointF? startGrid = null)
         {
-            var info = StartInfo(dataFolder, explicitExe, missionSlot, godMode);
+            var info = StartInfo(dataFolder, explicitExe, missionSlot, godMode, startGrid, testMissionMode: true);
             string procName = Path.GetFileNameWithoutExtension(info.FileName);
 
             // Refuse to launch a second instance if game is already running; focus it instead.
@@ -1354,8 +1497,9 @@ namespace AirstrikeStudio
                     message = "Game is already running (" + running.ProcessName + ".exe). Focused game window. Reload the mission in-game.";
                     return running;
                 }
-                catch
+                catch (Exception logEx)
                 {
+                    AppLog.Warn(logEx);
                     message = "Game is already running (" + running.ProcessName + ".exe). Reload the mission in-game.";
                     return running;
                 }
@@ -1409,8 +1553,9 @@ namespace AirstrikeStudio
             if (!IsOpenAirStrike(exe))
             {
                 string candidate = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "as3d_game.exe");
+                string envExe = Environment.GetEnvironmentVariable("AS3D_GAME_EXE");
                 if (File.Exists(candidate)) exe = candidate;
-                else if (File.Exists(@"E:\AirStrike3D_Modded_Native_Win64\as3d_game.exe")) exe = @"E:\AirStrike3D_Modded_Native_Win64\as3d_game.exe";
+                else if (!string.IsNullOrEmpty(envExe) && File.Exists(envExe)) exe = envExe;
             }
 
             if (string.IsNullOrEmpty(exe) || !File.Exists(exe))

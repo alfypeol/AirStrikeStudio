@@ -72,6 +72,23 @@ namespace AirstrikeStudio
             SetObjectSelection(Enumerable.Range(firstNewIndex, ids.Length).ToArray());
         }
 
+        public bool NudgeSelected(int dx, int dy)
+        {
+            var ids = SelectedObjects;
+            if (ids.Length == 0 || CommitGroup == null || objectDrag || routeDrag || PlacementPending)
+                return false;
+            if (dx == 0 && dy == 0) return false;
+            if (!GroupDestination(ids, dx, dy)) return false;
+
+            var draft = map.Clone();
+            foreach (int i in ids)
+                draft.Objects[i].Shift(dx, dy, MoveRoutes);
+
+            SyncPlacements(CommitGroup(draft));
+            SetObjectSelection(ids);
+            return true;
+        }
+
         public bool CopyRoute()
         {
             if (SelectedObjects.Length != 1 || objectDrag || routeDrag || PlacementPending)
@@ -90,7 +107,7 @@ namespace AirstrikeStudio
             try { Clipboard.SetText(WaypointCsv.Format(p)); }
             catch (Exception logEx) { AppLog.Warn(logEx); }
 
-            MessageBox.Show("Copied " + p.Route.Count + " waypoints to clipboard.", "Route Copied");
+            (FindForm() as GlTerrainWindow)?.ShowToast("✔ Copied " + p.Route.Count + " waypoints to clipboard.");
             return true;
         }
 
@@ -126,7 +143,7 @@ namespace AirstrikeStudio
 
             if (sourceRoute == null || sourceRoute.Count == 0)
             {
-                MessageBox.Show("No route found in clipboard.\r\nUse Copy Route (Ctrl+Shift+C) or copy a waypoint CSV first.", "Paste Route");
+                (FindForm() as GlTerrainWindow)?.ShowToast("⚠ No route in clipboard (use Ctrl+Shift+C to copy a route).", isWarning: true);
                 return false;
             }
 
@@ -152,7 +169,7 @@ namespace AirstrikeStudio
             RouteWaypoint = -1;
             NotifySelection();
 
-            MessageBox.Show("Pasted " + draft.Route.Count + " waypoints.", "Route Pasted");
+            (FindForm() as GlTerrainWindow)?.ShowToast("✔ Pasted " + draft.Route.Count + " waypoints.");
             return true;
         }
 

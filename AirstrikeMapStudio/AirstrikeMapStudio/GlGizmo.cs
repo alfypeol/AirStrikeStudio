@@ -83,7 +83,7 @@ namespace AirstrikeStudio
                 Math.Cos(a) * Math.Cos(p),
                 Math.Sin(a) * Math.Cos(p),
                 Math.Sin(p));
-            var camOrigin = new Point3D(CenterX * 40, CenterY * 40, 0) + camOffset * Distance;
+            var camOrigin = new Point3D(CenterX * MapWorld.TileSize, CenterY * MapWorld.TileSize, 0) + camOffset * Distance;
             double dist = (center - camOrigin).Length;
             if (dist < 10) dist = Distance;
 
@@ -111,6 +111,27 @@ namespace AirstrikeStudio
             glDisable(GL_DEPTH_TEST);
             glEnable(GL_BLEND);
             glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+            // 0. Vertical ground drop-line + tile anchor crosshair for floating objects (aircraft & pickups)
+            double groundZ = TerrainZ(p.X, p.Y);
+            if (center.Z > groundZ + 12.0)
+            {
+                float gx = (float)center.X;
+                float gy = (float)center.Y;
+                float gz = (float)(groundZ + 1.5);
+                float cross = (float)(size * 0.14);
+
+                glLineWidth(1.5f);
+                glColor4f(0.35f, 0.85f, 1.0f, 0.55f);
+                glBegin(GL_LINES);
+                glVertex3f(gx, gy, (float)center.Z);
+                glVertex3f(gx, gy, gz);
+                glVertex3f(gx - cross, gy, gz);
+                glVertex3f(gx + cross, gy, gz);
+                glVertex3f(gx, gy - cross, gz);
+                glVertex3f(gx, gy + cross, gz);
+                glEnd();
+            }
 
             // 1. Center Handle (Diamond)
             bool centerHilite = (gizmoActive == GizmoPart.Center || gizmoHover == GizmoPart.Center);

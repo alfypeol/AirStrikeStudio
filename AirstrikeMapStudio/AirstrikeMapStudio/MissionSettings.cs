@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Drawing;
@@ -513,8 +513,9 @@ namespace AirstrikeStudio
                 string full = Path.GetFullPath(path);
                 return full.StartsWith(root, StringComparison.OrdinalIgnoreCase);
             }
-            catch
+            catch (Exception logEx)
             {
+                AppLog.Warn(logEx);
                 return false;
             }
         }

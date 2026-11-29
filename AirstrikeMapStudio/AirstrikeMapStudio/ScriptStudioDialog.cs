@@ -44,12 +44,22 @@ namespace AirstrikeStudio
         private readonly Button openExternalToolBtn = new Button();
 
         private readonly TabControl editorTabs = new TabControl();
-        private readonly TextBox sourceBox;
-        private readonly TextBox asmBox;
+        private readonly ScriptCodeEditor sourceEditor;
+        private readonly ScriptCodeEditor asmEditor;
+        private readonly TextBoxBase sourceBox;
+        private readonly TextBoxBase asmBox;
         private readonly TextBox diffBox;
         private readonly ListView funcListView = new ListView();
         private readonly TextBox infoBox;
         private readonly TextBox objDefBox;
+        private readonly ComboBox routineJumpCombo = new ComboBox();
+        private readonly List<int> routineJumpLines = new List<int>();
+        private bool syncingRoutineCombo;
+        private Label apiHintBar;
+        private bool isDirty;
+        private bool loadingScript;
+        private bool revertingSelection;
+        private int lastSelectedScriptIndex = -1;
 
         public static Dictionary<string, string> KnownApiDocs => EngineBuiltinCatalog.KnownApiDocs;
 
@@ -59,10 +69,34 @@ namespace AirstrikeStudio
         private readonly ComboBox apiEngineFilterCombo = new ComboBox();
         private readonly ListBox autoCompleteList = new ListBox();
         private readonly ToolTip autoCompleteTip = new ToolTip { InitialDelay = 100, ReshowDelay = 100, AutoPopDelay = 12000 };
+        private readonly ToolTip uiToolTip = new ToolTip();
 
         private TextUndoManager sourceUndo;
         private TextUndoManager asmUndo;
         private bool lastEditedFromSource = true;
+
+        // UI controls promoted to fields for clean modular construction
+        private SplitContainer mainSplit;
+        private Button sidebarToggleBtn;
+        private Panel editorContainer;
+        private TabPage tabSource;
+        private TabPage tabAsm;
+        private TabPage tabDiff;
+        private TabPage tabFuncs;
+        private TabPage tabInfo;
+        private TabPage tabObj;
+        private Panel findPanel;
+        private TextBox findInput;
+        private Label lblReplace;
+        private TextBox replaceInput;
+        private Button btnReplace;
+        private Button btnReplaceAll;
+        private CheckBox chkMatchCase;
+        private Label findStatusLabel;
+        private ToolStripStatusLabel statusCursor;
+        private ToolStripStatusLabel statusDocInfo;
+        private ToolStripStatusLabel statusMode;
+        private readonly Stack<Tuple<string, string, int, int>> navBackStack = new Stack<Tuple<string, string, int, int>>();
 
         public sealed class TextUndoManager
         {
@@ -75,20 +109,24 @@ namespace AirstrikeStudio
 
             private readonly Stack<Snapshot> undoStack = new Stack<Snapshot>();
             private readonly Stack<Snapshot> redoStack = new Stack<Snapshot>();
-            private readonly TextBox box;
+            private readonly TextBoxBase box;
+            private readonly Func<bool> suppressCheck;
+            private readonly Action afterRestore;
             private bool isUpdating;
             private DateTime lastChange = DateTime.MinValue;
             private Snapshot lastSnapshot;
 
-            public TextUndoManager(TextBox target)
+            public TextUndoManager(TextBoxBase target, Func<bool> suppress = null, Action onRestore = null)
             {
                 box = target;
+                suppressCheck = suppress;
+                afterRestore = onRestore;
                 lastSnapshot = Capture();
                 undoStack.Push(lastSnapshot);
 
                 box.TextChanged += (s, e) =>
                 {
-                    if (isUpdating) return;
+                    if (isUpdating || (suppressCheck != null && suppressCheck())) return;
                     DateTime now = DateTime.Now;
                     if ((now - lastChange).TotalMilliseconds > 500 && undoStack.Count > 0 && lastSnapshot.Text != undoStack.Peek().Text)
                     {
@@ -150,6 +188,7 @@ namespace AirstrikeStudio
                     box.SelectionLength = Math.Max(0, Math.Min(box.TextLength - box.SelectionStart, prev.SelectionLength));
                     box.ScrollToCaret();
                     lastSnapshot = Capture();
+                    afterRestore?.Invoke();
                 }
                 finally
                 {
@@ -170,6 +209,7 @@ namespace AirstrikeStudio
                     box.SelectionLength = Math.Max(0, Math.Min(box.TextLength - box.SelectionStart, next.SelectionLength));
                     box.ScrollToCaret();
                     lastSnapshot = Capture();
+                    afterRestore?.Invoke();
                 }
                 finally
                 {
@@ -209,66 +249,139 @@ namespace AirstrikeStudio
             MinimumSize = new Size(880, 560);
             StartPosition = FormStartPosition.CenterParent;
             KeyPreview = true;
+            BackColor = Color.FromArgb(37, 37, 38);
+            ForeColor = Color.FromArgb(212, 212, 212);
 
-            var codeFont = new Font("Consolas", 10f);
-            Disposed += (s, e) => codeFont.Dispose();
+            var codeFont = EditorTheme.MonoCode;
 
-            TextBox MakeBox(bool readOnly) => new TextBox
+            sourceEditor = new ScriptCodeEditor(ScriptSyntaxMode.CSource, readOnly: false);
+            asmEditor = new ScriptCodeEditor(ScriptSyntaxMode.Assembly, readOnly: false);
+            sourceBox = sourceEditor.Editor;
+            asmBox = asmEditor.Editor;
+            diffBox = CreateCodeTextBox(codeFont, readOnly: true);
+            infoBox = CreateCodeTextBox(codeFont, readOnly: true);
+            objDefBox = CreateCodeTextBox(codeFont, readOnly: true);
+
+            EnableCtrlASelectAll(sourceBox);
+            EnableCtrlASelectAll(asmBox);
+            EnableCtrlASelectAll(diffBox);
+            EnableCtrlASelectAll(infoBox);
+            EnableCtrlASelectAll(objDefBox);
+
+            sourceUndo = new TextUndoManager(sourceBox, () => loadingScript || sourceEditor.IsHighlighting, () => sourceEditor.MarkRestoredFromPlainText());
+            asmUndo = new TextUndoManager(asmBox, () => loadingScript || asmEditor.IsHighlighting, () => asmEditor.MarkRestoredFromPlainText());
+
+            Controls.Add(BuildTopHeader());
+
+            mainSplit = new SplitContainer
             {
                 Dock = DockStyle.Fill,
-                Multiline = true,
-                ReadOnly = readOnly,
-                ScrollBars = ScrollBars.Both,
-                WordWrap = false,
-                AcceptsTab = true,
-                Font = codeFont,
-                BackColor = readOnly ? Color.FromArgb(248, 250, 252) : Color.White,
+                FixedPanel = FixedPanel.Panel1,
+                SplitterWidth = 5,
+                BackColor = Color.FromArgb(45, 45, 48),
             };
+            mainSplit.Panel1.Controls.Add(BuildExplorerSidebar());
 
-            sourceBox = MakeBox(false);
-            asmBox = MakeBox(false);
-            diffBox = MakeBox(true);
-            infoBox = MakeBox(true);
-            objDefBox = MakeBox(true);
+            BuildEditorTabs();
+            editorContainer = new Panel { Dock = DockStyle.Fill };
+            SetupIntelliSense();
+            findPanel = BuildFindReplaceBar();
+            apiHintBar = BuildApiHintBar();
+            var editorFooter = BuildStatusFooter();
 
-            Action<TextBox> enableCtrlA = box =>
+            SetupEditorShortcuts(sourceBox, sourceUndo);
+            SetupEditorShortcuts(asmBox, asmUndo);
+            AttachEditorContextMenu(sourceBox);
+            AttachEditorContextMenu(asmBox);
+            WireEditorChangeEvents();
+
+            editorContainer.Controls.Add(findPanel);
+            editorContainer.Controls.Add(editorTabs);
+            editorContainer.Controls.Add(apiHintBar);
+            editorContainer.Controls.Add(editorFooter);
+            editorFooter.SendToBack();
+            apiHintBar.SendToBack();
+            editorFooter.SendToBack();
+            editorTabs.BringToFront();
+            findPanel.BringToFront();
+            autoCompleteList.BringToFront();
+
+            mainSplit.Panel2.Controls.Add(editorContainer);
+            Controls.Add(mainSplit);
+            mainSplit.BringToFront();
+
+            Load += (s, e) => ApplyInitialSplitterLayout();
+            Shown += (s, e) =>
             {
-                box.KeyDown += (s, e) =>
-                {
-                    if (e.Control && e.KeyCode == Keys.A)
-                    {
-                        box.SelectAll();
-                        e.SuppressKeyPress = true;
-                    }
-                };
+                ApplyInitialSplitterLayout();
+                UpdateCursorInfo();
             };
-            enableCtrlA(sourceBox);
-            enableCtrlA(asmBox);
-            enableCtrlA(diffBox);
-            enableCtrlA(infoBox);
-            enableCtrlA(objDefBox);
+            KeyDown += (s, e) => HandleDialogKeyDown(e);
+            FormClosing += (s, e) =>
+            {
+                if (!ConfirmDiscardChanges())
+                    e.Cancel = true;
+            };
 
-            // Pre-declare IDE actions for top toolbar and shortcuts
-            Action<bool> showFindBar = null;
-            Action<TextBox> goToLine = null;
+            ScanScripts(initialScriptPath);
+        }
 
-            // ── Top Toolbar ───────────────────────────────────────────────────
+        private static TextBox CreateCodeTextBox(Font codeFont, bool readOnly) => new TextBox
+        {
+            Dock = DockStyle.Fill,
+            Multiline = true,
+            ReadOnly = readOnly,
+            ScrollBars = ScrollBars.Both,
+            WordWrap = false,
+            AcceptsTab = true,
+            Font = codeFont,
+            BorderStyle = BorderStyle.None,
+            BackColor = readOnly ? Color.FromArgb(24, 24, 24) : ScriptCodeEditor.VsEditorBg,
+            ForeColor = ScriptCodeEditor.VsEditorFg,
+        };
+
+        private static void EnableCtrlASelectAll(TextBoxBase box)
+        {
+            box.KeyDown += (s, e) =>
+            {
+                if (e.Control && e.KeyCode == Keys.A)
+                {
+                    box.SelectAll();
+                    e.SuppressKeyPress = true;
+                }
+            };
+        }
+
+        private static void StyleVsButton(Button b, Color bg, Color fg)
+        {
+            b.FlatStyle = FlatStyle.Flat;
+            b.FlatAppearance.BorderColor = Color.FromArgb(63, 63, 70);
+            b.BackColor = bg;
+            b.ForeColor = fg;
+        }
+
+        private TextBoxBase ActiveEditableBox => editorTabs.SelectedTab == tabAsm ? asmBox : sourceBox;
+        private ScriptCodeEditor ActiveCodeEditor => editorTabs.SelectedIndex == 1 ? asmEditor : sourceEditor;
+
+        // ── Top Toolbar (Visual Studio Dark Header) ───────────────────────────
+        private Panel BuildTopHeader()
+        {
             var topPanel = new Panel
             {
                 Dock = DockStyle.Top,
                 Height = 68,
-                BackColor = Color.FromArgb(243, 244, 246),
+                BackColor = Color.FromArgb(45, 45, 48),
                 Padding = new Padding(10, 6, 10, 6),
             };
 
-            scriptTitleLabel.Font = new Font("Segoe UI", 11.5f, FontStyle.Bold);
-            scriptTitleLabel.ForeColor = Color.FromArgb(30, 41, 59);
+            scriptTitleLabel.Font = EditorTheme.Font("Segoe UI", 11.5f, FontStyle.Bold);
+            scriptTitleLabel.ForeColor = Color.FromArgb(241, 245, 249);
             scriptTitleLabel.AutoSize = true;
             scriptTitleLabel.Location = new Point(10, 8);
             scriptTitleLabel.Text = "No script selected";
 
-            scriptStatusLabel.Font = new Font("Segoe UI", 9f);
-            scriptStatusLabel.ForeColor = Color.FromArgb(100, 116, 139);
+            scriptStatusLabel.Font = EditorTheme.Font("Segoe UI", 8.75f);
+            scriptStatusLabel.ForeColor = Color.FromArgb(156, 163, 175);
             scriptStatusLabel.AutoSize = true;
             scriptStatusLabel.Location = new Point(12, 36);
             scriptStatusLabel.Text = "Select or open a script from the library.";
@@ -282,49 +395,135 @@ namespace AirstrikeStudio
                 WrapContents = false,
                 FlowDirection = FlowDirection.RightToLeft,
                 Padding = new Padding(0, 10, 0, 0),
+                BackColor = Color.FromArgb(45, 45, 48),
             };
 
             assembleBtn.Text = "Compile && Save (F5)";
-            assembleBtn.Font = new Font("Segoe UI", 9f, FontStyle.Bold);
+            assembleBtn.Font = EditorTheme.UiBold;
             assembleBtn.AutoSize = true;
             assembleBtn.Height = 32;
-            assembleBtn.BackColor = Color.FromArgb(220, 252, 231);
+            StyleVsButton(assembleBtn, Color.FromArgb(16, 124, 65), Color.White);
             assembleBtn.Click += (s, e) => AssembleAndSave();
 
+            var checkSyntaxBtn = new Button { Text = "Check (F7)", Font = EditorTheme.UiRegular, AutoSize = true, Height = 32 };
+            StyleVsButton(checkSyntaxBtn, Color.FromArgb(62, 62, 66), Color.FromArgb(241, 245, 249));
+            checkSyntaxBtn.Click += (s, e) => CheckSyntaxOnly();
+
+            var snippetsBtn = BuildSnippetsButton();
+            ConfigureHeaderCombos();
+            var moreToolsBtn = BuildToolsMenuButton();
+
+            sidebarToggleBtn = new Button { Text = "Scripts (Ctrl+B)", Font = EditorTheme.UiRegular, AutoSize = true, Height = 32 };
+            StyleVsButton(sidebarToggleBtn, Color.FromArgb(62, 62, 66), Color.FromArgb(241, 245, 249));
+            sidebarToggleBtn.Click += (s, e) => ToggleSidebar();
+
+            actionsFlow.Controls.AddRange(new Control[]
+            {
+                assembleBtn, checkSyntaxBtn, snippetsBtn, routineJumpCombo, targetEngineCombo, moreToolsBtn, sidebarToggleBtn
+            });
+
+            topPanel.Controls.Add(scriptTitleLabel);
+            topPanel.Controls.Add(scriptStatusLabel);
+            topPanel.Controls.Add(actionsFlow);
+            return topPanel;
+        }
+
+        private Button BuildSnippetsButton()
+        {
+            var snippetsBtn = new Button { Text = "Snippets ▾", Font = EditorTheme.UiRegular, AutoSize = true, Height = 32 };
+            StyleVsButton(snippetsBtn, Color.FromArgb(62, 62, 66), Color.FromArgb(241, 245, 249));
+
+            var snippetsMenu = new ContextMenuStrip();
+            Action<string> insertSnippet = code =>
+            {
+                editorTabs.SelectedIndex = 0;
+                sourceUndo?.PushSnapshot();
+                sourceBox.SelectedText = code;
+                sourceBox.Focus();
+            };
+
+            snippetsMenu.Items.Add("Cooldown Timer (frametime)", null, (s, e) => insertSnippet(
+                "v17 += frametime;\r\nif (v17 >= 1.0) {\r\n    v17 = 0;\r\n    // action here\r\n}\r\n"));
+            snippetsMenu.Items.Add("Fire Weapon + Sound", null, (s, e) => insertSnippet(
+                "StartSound(\"sounds/laser.wav\");\r\nShoot(\"p_wpn_laser\", \"tag_gun1\", v18);\r\n"));
+            snippetsMenu.Items.Add("Waypoint Patrol (MoveToNextWP)", null, (s, e) => insertSnippet(
+                "if (!MoveToNextWP(self.f11)) {\r\n    return;\r\n}\r\n"));
+            snippetsMenu.Items.Add("Death Explosion & Cleanup (self.f4)", null, (s, e) => insertSnippet(
+                "if (self.f4) {\r\n    create(\"p_expl1\", self.f5);\r\n    remove();\r\n    return;\r\n}\r\n"));
+            snippetsMenu.Items.Add("Spawn Unit / Pickup (create)", null, (s, e) => insertSnippet(
+                "create(\"item_health\", self.f5);\r\n"));
+            snippetsBtn.Click += (s, e) => snippetsMenu.Show(snippetsBtn, 0, snippetsBtn.Height);
+            return snippetsBtn;
+        }
+
+        private void ConfigureHeaderCombos()
+        {
+            routineJumpCombo.DropDownStyle = ComboBoxStyle.DropDownList;
+            routineJumpCombo.Font = EditorTheme.Font("Segoe UI", 8.75f);
+            routineJumpCombo.Width = 155;
+            routineJumpCombo.Height = 32;
+            routineJumpCombo.BackColor = Color.FromArgb(51, 51, 55);
+            routineJumpCombo.ForeColor = Color.FromArgb(241, 245, 249);
+            routineJumpCombo.Items.Add("Jump to Routine…");
+            routineJumpCombo.SelectedIndex = 0;
+            routineJumpCombo.SelectedIndexChanged += (s, e) =>
+            {
+                if (syncingRoutineCombo) return;
+                int idx = routineJumpCombo.SelectedIndex - 1;
+                if (idx >= 0 && idx < routineJumpLines.Count)
+                {
+                    if (editorTabs.SelectedTab == tabAsm)
+                    {
+                        asmEditor.JumpToLine(routineJumpLines[idx]);
+                    }
+                    else
+                    {
+                        editorTabs.SelectedIndex = 0;
+                        sourceEditor.JumpToLine(routineJumpLines[idx]);
+                    }
+                }
+            };
+
             targetEngineCombo.DropDownStyle = ComboBoxStyle.DropDownList;
-            targetEngineCombo.Font = new Font("Segoe UI", 9f);
-            targetEngineCombo.Width = 220;
+            targetEngineCombo.Font = EditorTheme.Font("Segoe UI", 8.75f);
+            targetEngineCombo.Width = 195;
             targetEngineCombo.Height = 32;
+            targetEngineCombo.BackColor = Color.FromArgb(51, 51, 55);
+            targetEngineCombo.ForeColor = Color.FromArgb(241, 245, 249);
             targetEngineCombo.Items.Add("Target: Auto-Detect");
-            targetEngineCombo.Items.Add("Target: AirStrike 3D [85 Builtins]");
-            targetEngineCombo.Items.Add("Target: Sequel / OpenAirStrike [101]");
+            targetEngineCombo.Items.Add("Target: AirStrike 3D [85]");
+            targetEngineCombo.Items.Add("Target: Sequel / OpenAS [101]");
             targetEngineCombo.SelectedIndex = 0;
             targetEngineCombo.SelectedIndexChanged += (s, e) =>
             {
                 CheckScriptCompatibility();
                 PopulateApiList();
             };
+        }
 
-            var moreToolsBtn = new Button
-            {
-                Text = "Tools ▾",
-                Font = new Font("Segoe UI", 9f),
-                AutoSize = true,
-                Height = 32,
-            };
+        private Button BuildToolsMenuButton()
+        {
+            var moreToolsBtn = new Button { Text = "Tools ▾", Font = EditorTheme.UiRegular, AutoSize = true, Height = 32 };
+            StyleVsButton(moreToolsBtn, Color.FromArgb(62, 62, 66), Color.FromArgb(241, 245, 249));
 
             var moreToolsMenu = new ContextMenuStrip();
             var assignItem = moreToolsMenu.Items.Add("Assign to Selected Map Unit", null, (s, e) => AssignToCurrentMapUnit());
             assignItem.Enabled = preview != null && preview.SelectedIndex >= 0;
             moreToolsMenu.Items.Add("New / Clone Script…", null, (s, e) => ShowNewCloneDialog());
+            var restoreBakItem = moreToolsMenu.Items.Add("Restore Original Backup (.bak)", null, (s, e) => RestoreFromBackup());
             moreToolsMenu.Items.Add(new ToolStripSeparator());
-            moreToolsMenu.Items.Add("Find in Script… (Ctrl+F)", null, (s, e) => { if (showFindBar != null) showFindBar(false); });
-            moreToolsMenu.Items.Add("Find && Replace… (Ctrl+H)", null, (s, e) => { if (showFindBar != null) showFindBar(true); });
-            moreToolsMenu.Items.Add("Go to Line… (Ctrl+G)", null, (s, e) =>
+            moreToolsMenu.Items.Add("Find in Script… (Ctrl+F)", null, (s, e) => ShowFindBar(false));
+            moreToolsMenu.Items.Add("Find && Replace… (Ctrl+H)", null, (s, e) => ShowFindBar(true));
+            moreToolsMenu.Items.Add("Go to Line… (Ctrl+G)", null, (s, e) => ShowGoToLineDialog(ActiveEditableBox));
+            moreToolsMenu.Items.Add(new ToolStripSeparator());
+            moreToolsMenu.Items.Add("Toggle Word Wrap (Alt+Z)", null, (s, e) =>
             {
-                TextBox active = editorTabs.SelectedIndex == 1 ? asmBox : sourceBox;
-                if (goToLine != null) goToLine(active);
+                bool wrapped = ActiveCodeEditor.ToggleWordWrap();
+                scriptStatusLabel.Text = wrapped ? "Word wrap enabled." : "Word wrap disabled.";
             });
+            moreToolsMenu.Items.Add("Zoom In (Ctrl++)", null, (s, e) => { sourceEditor.ZoomIn(); asmEditor.ZoomIn(); });
+            moreToolsMenu.Items.Add("Zoom Out (Ctrl+-)", null, (s, e) => { sourceEditor.ZoomOut(); asmEditor.ZoomOut(); });
+            moreToolsMenu.Items.Add("Reset Zoom (Ctrl+0)", null, (s, e) => { sourceEditor.ResetZoom(); asmEditor.ResetZoom(); });
             moreToolsMenu.Items.Add(new ToolStripSeparator());
             moreToolsMenu.Items.Add("Compile Source to ASM View", null, (s, e) => CompileSourceToAsmPreview());
             moreToolsMenu.Items.Add("Export Decompiled C (.c)…", null, (s, e) => ExportFile(false));
@@ -335,59 +534,31 @@ namespace AirstrikeStudio
             moreToolsBtn.Click += (s, e) =>
             {
                 assignItem.Enabled = preview != null && preview.SelectedIndex >= 0;
+                restoreBakItem.Enabled = !string.IsNullOrEmpty(currentFullPath) && File.Exists(currentFullPath + ".bak");
                 moreToolsMenu.Show(moreToolsBtn, 0, moreToolsBtn.Height);
             };
+            return moreToolsBtn;
+        }
 
-            var sidebarToggleBtn = new Button
-            {
-                Text = "📁 Scripts (Ctrl+B)",
-                Font = new Font("Segoe UI", 9f),
-                AutoSize = true,
-                Height = 32,
-            };
+        private void ToggleSidebar()
+        {
+            mainSplit.Panel1Collapsed = !mainSplit.Panel1Collapsed;
+            sidebarToggleBtn.Text = mainSplit.Panel1Collapsed ? "Show Scripts" : "Scripts (Ctrl+B)";
+        }
 
-            actionsFlow.Controls.AddRange(new Control[]
-            {
-                assembleBtn, targetEngineCombo, moreToolsBtn, sidebarToggleBtn
-            });
+        // ── Left Sidebar (VS Dark Script Explorer) ────────────────────────────
+        private Panel BuildExplorerSidebar()
+        {
+            var sidebar = new Panel { Dock = DockStyle.Fill, Padding = new Padding(6), BackColor = Color.FromArgb(37, 37, 38) };
 
-            topPanel.Controls.Add(scriptTitleLabel);
-            topPanel.Controls.Add(scriptStatusLabel);
-            topPanel.Controls.Add(actionsFlow);
-            Controls.Add(topPanel);
-
-            // ── Main Split View ───────────────────────────────────────────────
-            // FixedPanel.Panel1 ensures the script list sidebar remains at a modest
-            // fixed width (~270px), allocating 75% to 85%+ of window space directly
-            // to the code editor IDE.
-            var split = new SplitContainer
-            {
-                Dock = DockStyle.Fill,
-                FixedPanel = FixedPanel.Panel1,
-                SplitterWidth = 6,
-            };
-
-            sidebarToggleBtn.Click += (s, e) =>
-            {
-                split.Panel1Collapsed = !split.Panel1Collapsed;
-                sidebarToggleBtn.Text = split.Panel1Collapsed ? "📁 Show Scripts (Ctrl+B)" : "📁 Scripts (Ctrl+B)";
-            };
-
-            // ── Left Sidebar (Script Library Explorer) ────────────────────────
-            var sidebar = new Panel { Dock = DockStyle.Fill, Padding = new Padding(6) };
-
-            var sidebarHeaderPanel = new Panel
-            {
-                Dock = DockStyle.Top,
-                Height = 24,
-            };
+            var sidebarHeaderPanel = new Panel { Dock = DockStyle.Top, Height = 24, BackColor = Color.FromArgb(37, 37, 38) };
             var searchHeader = new Label
             {
                 Text = "SCRIPT EXPLORER",
                 AutoSize = true,
                 Dock = DockStyle.Left,
-                Font = new Font("Segoe UI", 8f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(71, 85, 105),
+                Font = EditorTheme.UiSmallBold,
+                ForeColor = Color.FromArgb(187, 187, 187),
                 Padding = new Padding(0, 3, 0, 0),
             };
             var collapseBtn = new Button
@@ -397,25 +568,32 @@ namespace AirstrikeStudio
                 Width = 24,
                 Height = 22,
                 FlatStyle = FlatStyle.Flat,
-                Font = new Font("Segoe UI", 8.5f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(204, 204, 204),
+                BackColor = Color.FromArgb(37, 37, 38),
+                Font = EditorTheme.UiCaptionBold,
             };
             collapseBtn.FlatAppearance.BorderSize = 0;
-            var collapseTip = new ToolTip();
-            collapseTip.SetToolTip(collapseBtn, "Collapse script explorer / maximize editor (Ctrl+B)");
+            uiToolTip.SetToolTip(collapseBtn, "Collapse script explorer / maximize editor (Ctrl+B)");
+            Disposed += (s, e) => { uiToolTip.Dispose(); autoCompleteTip.Dispose(); };
             collapseBtn.Click += (s, e) =>
             {
-                split.Panel1Collapsed = true;
-                sidebarToggleBtn.Text = "📁 Show Scripts (Ctrl+B)";
+                mainSplit.Panel1Collapsed = true;
+                sidebarToggleBtn.Text = "📁 Show Scripts";
             };
             sidebarHeaderPanel.Controls.Add(searchHeader);
             sidebarHeaderPanel.Controls.Add(collapseBtn);
 
             searchBox.Dock = DockStyle.Top;
-            searchBox.Font = new Font("Segoe UI", 9.5f);
+            searchBox.Font = EditorTheme.UiMedium;
+            searchBox.BackColor = Color.FromArgb(60, 60, 60);
+            searchBox.ForeColor = Color.FromArgb(241, 245, 249);
+            searchBox.BorderStyle = BorderStyle.FixedSingle;
             searchBox.TextChanged += (s, e) => FilterScriptList();
 
             filterCombo.Dock = DockStyle.Top;
             filterCombo.DropDownStyle = ComboBoxStyle.DropDownList;
+            filterCombo.BackColor = Color.FromArgb(60, 60, 60);
+            filterCombo.ForeColor = Color.FromArgb(241, 245, 249);
             filterCombo.Items.Add("All scripts");
             filterCombo.Items.Add("Waypoint / Route units only");
             filterCombo.Items.Add("Used on this map");
@@ -423,24 +601,26 @@ namespace AirstrikeStudio
             filterCombo.SelectedIndexChanged += (s, e) => FilterScriptList();
 
             scriptList.Dock = DockStyle.Fill;
-            scriptList.Font = new Font("Consolas", 8.5f);
+            scriptList.Font = EditorTheme.Font("Consolas", 8.75f);
+            scriptList.BackColor = Color.FromArgb(30, 30, 30);
+            scriptList.ForeColor = Color.FromArgb(212, 212, 212);
+            scriptList.BorderStyle = BorderStyle.FixedSingle;
             scriptList.IntegralHeight = false;
             scriptList.HorizontalScrollbar = true;
-            scriptList.SelectedIndexChanged += (s, e) =>
-            {
-                if (scriptList.SelectedItem is ScriptItem item)
-                    LoadScript(item.FullPath, item.RelativePath);
-            };
+            scriptList.SelectedIndexChanged += (s, e) => HandleScriptListSelectionChanged();
 
             var sidebarBottom = new FlowLayoutPanel
             {
                 Dock = DockStyle.Bottom,
                 Height = 36,
                 Padding = new Padding(0, 4, 0, 0),
+                BackColor = Color.FromArgb(37, 37, 38),
             };
             var refreshBtn = new Button { Text = "Refresh", AutoSize = true };
+            StyleVsButton(refreshBtn, Color.FromArgb(62, 62, 66), Color.FromArgb(241, 245, 249));
             refreshBtn.Click += (s, e) => ScanScripts();
             var openAnyBtn = new Button { Text = "Open .scr…", AutoSize = true };
+            StyleVsButton(openAnyBtn, Color.FromArgb(62, 62, 66), Color.FromArgb(241, 245, 249));
             openAnyBtn.Click += (s, e) => OpenExternalScrFile();
             sidebarBottom.Controls.AddRange(new Control[] { refreshBtn, openAnyBtn });
 
@@ -455,39 +635,82 @@ namespace AirstrikeStudio
             filterCombo.SendToBack();
             sidebarBottom.SendToBack();
             scriptList.BringToFront();
+            return sidebar;
+        }
 
-            split.Panel1.Controls.Add(sidebar);
+        private void HandleScriptListSelectionChanged()
+        {
+            if (revertingSelection) return;
+            if (!(scriptList.SelectedItem is ScriptItem item)) return;
 
-            // ── Right Editor Area (Tabs + IDE Status Strip) ───────────────────
-            var tabSource = new TabPage("Decompiled Source (C-like)");
-            tabSource.Controls.Add(sourceBox);
+            if (!string.Equals(item.FullPath, currentFullPath, StringComparison.OrdinalIgnoreCase) && !ConfirmDiscardChanges())
+            {
+                revertingSelection = true;
+                try
+                {
+                    if (lastSelectedScriptIndex >= 0 && lastSelectedScriptIndex < scriptList.Items.Count)
+                        scriptList.SelectedIndex = lastSelectedScriptIndex;
+                }
+                finally { revertingSelection = false; }
+                return;
+            }
+            lastSelectedScriptIndex = scriptList.SelectedIndex;
+            LoadScript(item.FullPath, item.RelativePath);
+        }
 
-            var tabAsm = new TabPage("Assembly (.asm — Editable)");
-            tabAsm.Controls.Add(asmBox);
+        // ── Editor Tabs & Engine API Reference Tab ────────────────────────────
+        private void BuildEditorTabs()
+        {
+            tabSource = new TabPage("Decompiled Source (C-like)") { BackColor = ScriptCodeEditor.VsEditorBg };
+            tabSource.Controls.Add(sourceEditor);
 
-            var tabDiff = new TabPage("Assembly Diff (Disk vs Edit)");
+            tabAsm = new TabPage("Assembly (.asm — Editable)") { BackColor = ScriptCodeEditor.VsEditorBg };
+            tabAsm.Controls.Add(asmEditor);
+
+            tabDiff = new TabPage("Assembly Diff (Disk vs Edit)") { BackColor = Color.FromArgb(24, 24, 24) };
             tabDiff.Controls.Add(diffBox);
 
-            var tabFuncs = new TabPage("Engine API & Functions");
+            tabFuncs = BuildApiReferenceTab();
 
-            var apiTopPanel = new Panel
-            {
-                Dock = DockStyle.Top,
-                Height = 34,
-                Padding = new Padding(4),
-                BackColor = Color.FromArgb(243, 244, 246),
-            };
+            tabInfo = new TabPage("String Table & RCSL Info");
+            tabInfo.Controls.Add(infoBox);
+
+            tabObj = new TabPage("Object Definitions (.obj)");
+            tabObj.Controls.Add(objDefBox);
+
+            editorTabs.Dock = DockStyle.Fill;
+            editorTabs.TabPages.AddRange(new[] { tabSource, tabAsm, tabDiff, tabFuncs, tabInfo, tabObj });
+        }
+
+        private TabPage BuildApiReferenceTab()
+        {
+            var tab = new TabPage("Engine API & Functions") { BackColor = Color.FromArgb(30, 30, 30) };
+            var apiTopPanel = new Panel { Dock = DockStyle.Top, Height = 36, Padding = new Padding(4), BackColor = Color.FromArgb(37, 37, 38) };
 
             searchApiBox.Dock = DockStyle.Left;
             searchApiBox.Width = 220;
-            searchApiBox.Font = new Font("Segoe UI", 9f);
+            searchApiBox.Font = EditorTheme.UiRegular;
+            searchApiBox.BackColor = Color.FromArgb(60, 60, 60);
+            searchApiBox.ForeColor = Color.FromArgb(241, 245, 249);
+            searchApiBox.BorderStyle = BorderStyle.FixedSingle;
             searchApiBox.Text = "";
-            var searchLbl = new Label { Text = "Search API:", AutoSize = true, Dock = DockStyle.Left, Padding = new Padding(0, 6, 4, 0), Font = new Font("Segoe UI", 8.5f, FontStyle.Bold) };
+
+            var searchLbl = new Label
+            {
+                Text = "Search API:",
+                AutoSize = true,
+                Dock = DockStyle.Left,
+                Padding = new Padding(0, 6, 4, 0),
+                Font = EditorTheme.UiCaptionBold,
+                ForeColor = Color.FromArgb(204, 204, 204),
+            };
 
             apiScopeCombo.Dock = DockStyle.Left;
             apiScopeCombo.Width = 240;
             apiScopeCombo.DropDownStyle = ComboBoxStyle.DropDownList;
-            apiScopeCombo.Font = new Font("Segoe UI", 9f);
+            apiScopeCombo.Font = EditorTheme.UiRegular;
+            apiScopeCombo.BackColor = Color.FromArgb(60, 60, 60);
+            apiScopeCombo.ForeColor = Color.FromArgb(241, 245, 249);
             apiScopeCombo.Items.Add("All 101 Engine Builtins (API Reference)");
             apiScopeCombo.Items.Add("Functions Used in Current Script");
             apiScopeCombo.SelectedIndex = 0;
@@ -495,19 +718,16 @@ namespace AirstrikeStudio
             apiEngineFilterCombo.Dock = DockStyle.Left;
             apiEngineFilterCombo.Width = 220;
             apiEngineFilterCombo.DropDownStyle = ComboBoxStyle.DropDownList;
-            apiEngineFilterCombo.Font = new Font("Segoe UI", 9f);
+            apiEngineFilterCombo.Font = EditorTheme.UiRegular;
+            apiEngineFilterCombo.BackColor = Color.FromArgb(60, 60, 60);
+            apiEngineFilterCombo.ForeColor = Color.FromArgb(241, 245, 249);
             apiEngineFilterCombo.Items.Add("All Engine Builtins (101)");
             apiEngineFilterCombo.Items.Add("Original AS3D Only (85)");
             apiEngineFilterCombo.Items.Add("Sequel Only (16 Builtins)");
             apiEngineFilterCombo.SelectedIndex = 0;
 
-            var insertApiBtn = new Button
-            {
-                Dock = DockStyle.Right,
-                Text = "Insert Function",
-                AutoSize = true,
-                Font = new Font("Segoe UI", 9f, FontStyle.Bold),
-            };
+            var insertApiBtn = new Button { Dock = DockStyle.Right, Text = "Insert Function", AutoSize = true, Font = EditorTheme.UiBold };
+            StyleVsButton(insertApiBtn, Color.FromArgb(14, 99, 156), Color.White);
 
             searchApiBox.TextChanged += (s, e) => PopulateApiList();
             apiScopeCombo.SelectedIndexChanged += (s, e) => PopulateApiList();
@@ -522,7 +742,10 @@ namespace AirstrikeStudio
             funcListView.Dock = DockStyle.Fill;
             funcListView.View = View.Details;
             funcListView.FullRowSelect = true;
-            funcListView.GridLines = true;
+            funcListView.GridLines = false;
+            funcListView.BackColor = Color.FromArgb(30, 30, 30);
+            funcListView.ForeColor = Color.FromArgb(212, 212, 212);
+            funcListView.BorderStyle = BorderStyle.None;
             funcListView.Columns.Add("Function Name", 160);
             funcListView.Columns.Add("Engine Compatibility", 140);
             funcListView.Columns.Add("Category", 90);
@@ -530,8 +753,8 @@ namespace AirstrikeStudio
             funcListView.Columns.Add("Signature", 230);
             funcListView.Columns.Add("Description", 400);
 
-            tabFuncs.Controls.Add(funcListView);
-            tabFuncs.Controls.Add(apiTopPanel);
+            tab.Controls.Add(funcListView);
+            tab.Controls.Add(apiTopPanel);
 
             Action insertSelectedApi = () =>
             {
@@ -539,253 +762,231 @@ namespace AirstrikeStudio
                 string fnName = funcListView.SelectedItems[0].Text;
                 var b = EngineBuiltinCatalog.Find(fnName);
                 string snippet = b != null ? b.Name + "()" : fnName + "()";
-                TextBox target = editorTabs.SelectedTab == tabAsm ? asmBox : sourceBox;
+                TextBoxBase target = ActiveEditableBox;
                 if (!target.ReadOnly)
                 {
-                    target.Paste(snippet);
+                    target.SelectedText = snippet;
                     target.Focus();
                 }
             };
             funcListView.DoubleClick += (s, e) => insertSelectedApi();
             insertApiBtn.Click += (s, e) => insertSelectedApi();
+            return tab;
+        }
 
-            var tabInfo = new TabPage("String Table & RCSL Info");
-            tabInfo.Controls.Add(infoBox);
-
-            var tabObj = new TabPage("Object Definitions (.obj)");
-            tabObj.Controls.Add(objDefBox);
-
-            editorTabs.Dock = DockStyle.Fill;
-            editorTabs.TabPages.AddRange(new[] { tabSource, tabAsm, tabDiff, tabFuncs, tabInfo, tabObj });
-
-            var editorContainer = new Panel { Dock = DockStyle.Fill };
-
-            autoCompleteList.Font = new Font("Consolas", 9f);
+        // ── IntelliSense Autocomplete & Parameter Hints ───────────────────────
+        private void SetupIntelliSense()
+        {
+            autoCompleteList.Font = EditorTheme.MonoRegular;
             autoCompleteList.Visible = false;
             autoCompleteList.Width = 420;
             autoCompleteList.Height = 170;
             autoCompleteList.IntegralHeight = false;
             autoCompleteList.BorderStyle = BorderStyle.FixedSingle;
-            autoCompleteList.BackColor = Color.White;
+            autoCompleteList.BackColor = Color.FromArgb(37, 37, 38);
+            autoCompleteList.ForeColor = Color.FromArgb(226, 232, 240);
 
-            Action<TextBox, bool> triggerAutocomplete = (box, force) =>
-            {
-                int cursor = box.SelectionStart;
-                if (cursor < 0 || cursor > box.TextLength) { autoCompleteList.Visible = false; return; }
+            AttachIntelliSenseEvents(sourceBox);
+            AttachIntelliSenseEvents(asmBox);
 
-                int start = cursor;
-                while (start > 0 && (char.IsLetterOrDigit(box.Text[start - 1]) || box.Text[start - 1] == '_'))
-                    start--;
-
-                string prefix = box.Text.Substring(start, cursor - start);
-                if (prefix.Length < 2 && !force)
-                {
-                    autoCompleteList.Visible = false;
-                    return;
-                }
-
-                int engFilter = targetEngineCombo.SelectedIndex == 1 ? 1 : 0;
-                var matches = EngineBuiltinCatalog.Filter(prefix, engFilter).ToList();
-                if (matches.Count == 0 && prefix.Length >= 2)
-                {
-                    matches = EngineBuiltinCatalog.Filter(prefix, 0).ToList();
-                }
-
-                if (matches.Count == 0)
-                {
-                    autoCompleteList.Visible = false;
-                    return;
-                }
-
-                autoCompleteList.BeginUpdate();
-                autoCompleteList.Items.Clear();
-                foreach (var m in matches)
-                {
-                    string tag = m.IsSequelOnly ? "[Sequel]" : "[AS3D]";
-                    autoCompleteList.Items.Add(string.Format(CultureInfo.InvariantCulture, "{0,-24} {1,-9} {2}", m.Name, tag, m.Category));
-                }
-                autoCompleteList.EndUpdate();
-                autoCompleteList.SelectedIndex = 0;
-
-                Point pt = box.GetPositionFromCharIndex(start);
-                int posX = Math.Max(10, Math.Min(box.Width - autoCompleteList.Width - 20, pt.X));
-                int posY = Math.Max(10, Math.Min(box.Height - autoCompleteList.Height - 10, pt.Y + 24));
-                autoCompleteList.Location = new Point(posX, posY);
-                autoCompleteList.Visible = true;
-                autoCompleteList.BringToFront();
-
-                if (matches.Count > 0)
-                {
-                    autoCompleteTip.Show(matches[0].TooltipText, editorContainer, posX + autoCompleteList.Width + 5, posY, 5000);
-                }
-            };
-
-            Action<TextBox> commitAutocomplete = box =>
-            {
-                if (!autoCompleteList.Visible || autoCompleteList.SelectedIndex < 0) return;
-                string itemStr = autoCompleteList.SelectedItem.ToString();
-                string fnName = itemStr.Split(' ')[0];
-                var b = EngineBuiltinCatalog.Find(fnName);
-                if (b == null) return;
-
-                int cursor = box.SelectionStart;
-                int start = cursor;
-                while (start > 0 && (char.IsLetterOrDigit(box.Text[start - 1]) || box.Text[start - 1] == '_'))
-                    start--;
-
-                box.Select(start, cursor - start);
-                box.SelectedText = b.Name + "()";
-                box.SelectionStart = start + b.Name.Length + 1;
-                box.SelectionLength = 0;
-
-                autoCompleteList.Visible = false;
-                Point pt = box.GetPositionFromCharIndex(box.SelectionStart);
-                autoCompleteTip.Show(b.Signature + "\r\n" + b.EngineTarget + " | " + b.Description, box, pt.X, pt.Y - 45, 6000);
-            };
-
-            Action<TextBox> checkParamHint = box =>
-            {
-                int cursor = box.SelectionStart;
-                if (cursor <= 0 || cursor > box.TextLength) return;
-                if (box.Text[cursor - 1] == '(')
-                {
-                    int start = cursor - 1;
-                    while (start > 0 && char.IsWhiteSpace(box.Text[start - 1])) start--;
-                    int endName = start;
-                    while (start > 0 && (char.IsLetterOrDigit(box.Text[start - 1]) || box.Text[start - 1] == '_'))
-                        start--;
-                    string fnName = box.Text.Substring(start, endName - start);
-                    var b = EngineBuiltinCatalog.Find(fnName);
-                    if (b != null)
-                    {
-                        Point pt = box.GetPositionFromCharIndex(cursor);
-                        autoCompleteTip.Show("▶ " + b.Signature + "\r\n[" + b.EngineTarget + "] " + b.Description, box, pt.X, Math.Max(0, pt.Y - 45), 7000);
-                    }
-                }
-            };
-
-            Action<TextBox> setupIntellisense = box =>
-            {
-                box.KeyDown += (s, e) =>
-                {
-                    if (autoCompleteList.Visible)
-                    {
-                        if (e.KeyCode == Keys.Down)
-                        {
-                            if (autoCompleteList.SelectedIndex < autoCompleteList.Items.Count - 1)
-                                autoCompleteList.SelectedIndex++;
-                            e.Handled = true;
-                            e.SuppressKeyPress = true;
-                            return;
-                        }
-                        if (e.KeyCode == Keys.Up)
-                        {
-                            if (autoCompleteList.SelectedIndex > 0)
-                                autoCompleteList.SelectedIndex--;
-                            e.Handled = true;
-                            e.SuppressKeyPress = true;
-                            return;
-                        }
-                        if (e.KeyCode == Keys.Enter || e.KeyCode == Keys.Tab)
-                        {
-                            commitAutocomplete(box);
-                            e.Handled = true;
-                            e.SuppressKeyPress = true;
-                            return;
-                        }
-                        if (e.KeyCode == Keys.Escape)
-                        {
-                            autoCompleteList.Visible = false;
-                            autoCompleteTip.Hide(editorContainer);
-                            e.Handled = true;
-                            return;
-                        }
-                    }
-                    else if (e.Control && e.KeyCode == Keys.Space)
-                    {
-                        triggerAutocomplete(box, true);
-                        e.Handled = true;
-                        e.SuppressKeyPress = true;
-                    }
-                };
-
-                box.KeyUp += (s, e) =>
-                {
-                    if (e.KeyCode == Keys.Down || e.KeyCode == Keys.Up || e.KeyCode == Keys.Enter || e.KeyCode == Keys.Tab || e.KeyCode == Keys.Escape)
-                        return;
-
-                    if (char.IsLetterOrDigit((char)e.KeyValue) || e.KeyCode == Keys.Back)
-                    {
-                        triggerAutocomplete(box, false);
-                    }
-                    else if (e.KeyCode == Keys.Left || e.KeyCode == Keys.Right)
-                    {
-                        autoCompleteList.Visible = false;
-                    }
-                };
-
-                box.KeyPress += (s, e) =>
-                {
-                    if (e.KeyChar == '(')
-                    {
-                        BeginInvoke((Action)(() => checkParamHint(box)));
-                    }
-                };
-
-                box.MouseDown += (s, e) =>
-                {
-                    autoCompleteList.Visible = false;
-                };
-            };
-
-            setupIntellisense(sourceBox);
-            setupIntellisense(asmBox);
-
-            autoCompleteList.DoubleClick += (s, e) =>
-            {
-                TextBox active = editorTabs.SelectedTab == tabAsm ? asmBox : sourceBox;
-                commitAutocomplete(active);
-            };
-
+            autoCompleteList.DoubleClick += (s, e) => CommitAutocomplete(ActiveEditableBox);
             autoCompleteList.SelectedIndexChanged += (s, e) =>
             {
-                if (autoCompleteList.SelectedIndex >= 0 && autoCompleteList.SelectedItem != null)
+                if (autoCompleteList.SelectedIndex < 0 || autoCompleteList.SelectedItem == null) return;
+                string fnName = autoCompleteList.SelectedItem.ToString().Split(' ')[0];
+                var b = EngineBuiltinCatalog.Find(fnName);
+                if (b != null)
                 {
-                    string itemStr = autoCompleteList.SelectedItem.ToString();
-                    string fnName = itemStr.Split(' ')[0];
-                    var b = EngineBuiltinCatalog.Find(fnName);
-                    if (b != null)
-                    {
-                        Point p = autoCompleteList.Location;
-                        autoCompleteTip.Show(b.TooltipText, editorContainer, p.X + autoCompleteList.Width + 5, p.Y, 5000);
-                    }
+                    Point p = autoCompleteList.Location;
+                    autoCompleteTip.Show(b.TooltipText, editorContainer, p.X + autoCompleteList.Width + 5, p.Y, 5000);
                 }
             };
 
             editorContainer.Controls.Add(autoCompleteList);
+            sourceEditor.SuppressEnterAutoIndent = () => autoCompleteList.Visible;
+        }
+
+        private void AttachIntelliSenseEvents(TextBoxBase box)
+        {
+            box.KeyDown += (s, e) =>
+            {
+                if (autoCompleteList.Visible)
+                {
+                    if (e.KeyCode == Keys.Down)
+                    {
+                        if (autoCompleteList.SelectedIndex < autoCompleteList.Items.Count - 1)
+                            autoCompleteList.SelectedIndex++;
+                        e.Handled = true;
+                        e.SuppressKeyPress = true;
+                        return;
+                    }
+                    if (e.KeyCode == Keys.Up)
+                    {
+                        if (autoCompleteList.SelectedIndex > 0)
+                            autoCompleteList.SelectedIndex--;
+                        e.Handled = true;
+                        e.SuppressKeyPress = true;
+                        return;
+                    }
+                    if (e.KeyCode == Keys.Enter || e.KeyCode == Keys.Tab)
+                    {
+                        CommitAutocomplete(box);
+                        e.Handled = true;
+                        e.SuppressKeyPress = true;
+                        return;
+                    }
+                    if (e.KeyCode == Keys.Escape)
+                    {
+                        autoCompleteList.Visible = false;
+                        autoCompleteTip.Hide(editorContainer);
+                        e.Handled = true;
+                        return;
+                    }
+                }
+                else if (e.Control && e.KeyCode == Keys.Space)
+                {
+                    TriggerAutocomplete(box, true);
+                    e.Handled = true;
+                    e.SuppressKeyPress = true;
+                }
+            };
+
+            box.KeyUp += (s, e) =>
+            {
+                if (e.KeyCode == Keys.Down || e.KeyCode == Keys.Up || e.KeyCode == Keys.Enter || e.KeyCode == Keys.Tab || e.KeyCode == Keys.Escape)
+                    return;
+
+                if (char.IsLetterOrDigit((char)e.KeyValue) || e.KeyCode == Keys.Back)
+                    TriggerAutocomplete(box, false);
+                else if (e.KeyCode == Keys.Left || e.KeyCode == Keys.Right)
+                    autoCompleteList.Visible = false;
+            };
+
+            box.KeyPress += (s, e) =>
+            {
+                if (e.KeyChar == '(')
+                    BeginInvoke((Action)(() => CheckParamHint(box)));
+            };
+
+            box.MouseDown += (s, e) => { autoCompleteList.Visible = false; };
+        }
+
+        private void TriggerAutocomplete(TextBoxBase box, bool force)
+        {
+            int cursor = box.SelectionStart;
+            if (cursor < 0 || cursor > box.TextLength) { autoCompleteList.Visible = false; return; }
+
+            int start = cursor;
+            while (start > 0 && (char.IsLetterOrDigit(box.Text[start - 1]) || box.Text[start - 1] == '_'))
+                start--;
+
+            string prefix = box.Text.Substring(start, cursor - start);
+            if (prefix.Length < 2 && !force)
+            {
+                autoCompleteList.Visible = false;
+                return;
+            }
+
+            int engFilter = targetEngineCombo.SelectedIndex == 1 ? 1 : 0;
+            var matches = EngineBuiltinCatalog.Filter(prefix, engFilter).ToList();
+            if (matches.Count == 0 && prefix.Length >= 2)
+                matches = EngineBuiltinCatalog.Filter(prefix, 0).ToList();
+
+            if (matches.Count == 0)
+            {
+                autoCompleteList.Visible = false;
+                return;
+            }
+
+            autoCompleteList.BeginUpdate();
+            autoCompleteList.Items.Clear();
+            foreach (var m in matches)
+            {
+                string tag = m.IsSequelOnly ? "[Sequel]" : "[AS3D]";
+                autoCompleteList.Items.Add(string.Format(CultureInfo.InvariantCulture, "{0,-24} {1,-9} {2}", m.Name, tag, m.Category));
+            }
+            autoCompleteList.EndUpdate();
+            autoCompleteList.SelectedIndex = 0;
+
+            Point pt = box.GetPositionFromCharIndex(start);
+            Point containerPt = editorContainer.PointToClient(box.PointToScreen(pt));
+            int lineHeight = (int)Math.Ceiling(box.Font.GetHeight()) + 4;
+            int posX = Math.Max(10, Math.Min(editorContainer.ClientSize.Width - autoCompleteList.Width - 20, containerPt.X));
+            int belowY = containerPt.Y + lineHeight;
+            int posY = (belowY + autoCompleteList.Height <= editorContainer.ClientSize.Height - 28)
+                ? belowY
+                : Math.Max(10, containerPt.Y - autoCompleteList.Height - 4);
+            autoCompleteList.Location = new Point(posX, posY);
+            autoCompleteList.Visible = true;
             autoCompleteList.BringToFront();
 
-            // ── Floating In-Editor Find & Replace Bar ───────────────────────────
-            var findPanel = new Panel
+            autoCompleteTip.Show(matches[0].TooltipText, editorContainer, posX + autoCompleteList.Width + 5, posY, 5000);
+        }
+
+        private void CommitAutocomplete(TextBoxBase box)
+        {
+            if (!autoCompleteList.Visible || autoCompleteList.SelectedIndex < 0) return;
+            string fnName = autoCompleteList.SelectedItem.ToString().Split(' ')[0];
+            var b = EngineBuiltinCatalog.Find(fnName);
+            if (b == null) return;
+
+            int cursor = box.SelectionStart;
+            int start = cursor;
+            while (start > 0 && (char.IsLetterOrDigit(box.Text[start - 1]) || box.Text[start - 1] == '_'))
+                start--;
+
+            box.Select(start, cursor - start);
+            box.SelectedText = b.Name + "()";
+            box.SelectionStart = start + b.Name.Length + 1;
+            box.SelectionLength = 0;
+
+            autoCompleteList.Visible = false;
+            Point pt = box.GetPositionFromCharIndex(box.SelectionStart);
+            int lh = (int)Math.Ceiling(box.Font.GetHeight()) + 6;
+            autoCompleteTip.Show(b.Signature + "\r\n" + b.EngineTarget + " | " + b.Description, box, pt.X, pt.Y + lh, 6000);
+        }
+
+        private void CheckParamHint(TextBoxBase box)
+        {
+            int cursor = box.SelectionStart;
+            if (cursor <= 0 || cursor > box.TextLength || box.Text[cursor - 1] != '(') return;
+
+            int start = cursor - 1;
+            while (start > 0 && char.IsWhiteSpace(box.Text[start - 1])) start--;
+            int endName = start;
+            while (start > 0 && (char.IsLetterOrDigit(box.Text[start - 1]) || box.Text[start - 1] == '_'))
+                start--;
+            var b = EngineBuiltinCatalog.Find(box.Text.Substring(start, endName - start));
+            if (b == null) return;
+
+            Point pt = box.GetPositionFromCharIndex(cursor);
+            int lh = (int)Math.Ceiling(box.Font.GetHeight()) + 6;
+            autoCompleteTip.Show("▶ " + b.Signature + "\r\n[" + b.EngineTarget + "] " + b.Description, box, pt.X, pt.Y + lh, 7000);
+        }
+
+        // ── Floating In-Editor Find & Replace Bar (VS Dark) ───────────────────
+        private Panel BuildFindReplaceBar()
+        {
+            var panel = new Panel
             {
                 Dock = DockStyle.Top,
                 Height = 38,
-                BackColor = Color.FromArgb(238, 242, 246),
+                BackColor = Color.FromArgb(37, 37, 38),
                 Visible = false,
                 Padding = new Padding(6, 4, 6, 4),
             };
 
-            var lblFind = new Label { Text = "Find:", AutoSize = true, Location = new Point(8, 10), Font = new Font("Segoe UI", 9f) };
-            var findInput = new TextBox { Width = 150, Location = new Point(46, 7), Font = new Font("Segoe UI", 9f) };
-            var btnFindNext = new Button { Text = "Next (↓)", Width = 64, Height = 25, Location = new Point(202, 6), Font = new Font("Segoe UI", 8.5f) };
-            var btnFindPrev = new Button { Text = "Prev (↑)", Width = 64, Height = 25, Location = new Point(270, 6), Font = new Font("Segoe UI", 8.5f) };
-            var chkMatchCase = new CheckBox { Text = "Match Case", AutoSize = true, Location = new Point(340, 9), Font = new Font("Segoe UI", 8.5f) };
+            var lblFind = new Label { Text = "Find:", AutoSize = true, Location = new Point(8, 10), Font = EditorTheme.UiRegular, ForeColor = Color.FromArgb(204, 204, 204) };
+            findInput = new TextBox { Width = 150, Location = new Point(46, 7), Font = EditorTheme.UiRegular, BackColor = Color.FromArgb(60, 60, 60), ForeColor = Color.White, BorderStyle = BorderStyle.FixedSingle };
+            var btnFindNext = new Button { Text = "Next (↓)", Width = 64, Height = 25, Location = new Point(202, 6), Font = EditorTheme.UiCaption };
+            var btnFindPrev = new Button { Text = "Prev (↑)", Width = 64, Height = 25, Location = new Point(270, 6), Font = EditorTheme.UiCaption };
+            chkMatchCase = new CheckBox { Text = "Match Case", AutoSize = true, Location = new Point(340, 9), Font = EditorTheme.UiCaption, ForeColor = Color.FromArgb(204, 204, 204) };
 
-            var lblReplace = new Label { Text = "Replace:", AutoSize = true, Location = new Point(434, 10), Font = new Font("Segoe UI", 9f) };
-            var replaceInput = new TextBox { Width = 130, Location = new Point(490, 7), Font = new Font("Segoe UI", 9f) };
-            var btnReplace = new Button { Text = "Replace", Width = 62, Height = 25, Location = new Point(626, 6), Font = new Font("Segoe UI", 8.5f) };
-            var btnReplaceAll = new Button { Text = "All", Width = 40, Height = 25, Location = new Point(692, 6), Font = new Font("Segoe UI", 8.5f) };
-            var findStatusLabel = new Label { Text = "", AutoSize = true, Location = new Point(738, 10), Font = new Font("Segoe UI", 8.5f), ForeColor = Color.FromArgb(71, 85, 105) };
+            lblReplace = new Label { Text = "Replace:", AutoSize = true, Location = new Point(434, 10), Font = EditorTheme.UiRegular, ForeColor = Color.FromArgb(204, 204, 204) };
+            replaceInput = new TextBox { Width = 130, Location = new Point(490, 7), Font = EditorTheme.UiRegular, BackColor = Color.FromArgb(60, 60, 60), ForeColor = Color.White, BorderStyle = BorderStyle.FixedSingle };
+            btnReplace = new Button { Text = "Replace", Width = 62, Height = 25, Location = new Point(626, 6), Font = EditorTheme.UiCaption };
+            btnReplaceAll = new Button { Text = "All", Width = 40, Height = 25, Location = new Point(692, 6), Font = EditorTheme.UiCaption };
+            findStatusLabel = new Label { Text = "", AutoSize = true, Location = new Point(738, 10), Font = EditorTheme.UiCaption, ForeColor = Color.FromArgb(156, 163, 175) };
 
             var btnCloseFind = new Button
             {
@@ -793,559 +994,778 @@ namespace AirstrikeStudio
                 Width = 26,
                 Height = 25,
                 Anchor = AnchorStyles.Top | AnchorStyles.Right,
-                Location = new Point(findPanel.Width - 32, 6),
-                Font = new Font("Segoe UI", 8.5f, FontStyle.Bold)
+                Location = new Point(panel.Width - 32, 6),
+                Font = EditorTheme.UiCaptionBold,
             };
 
-            findPanel.Controls.AddRange(new Control[]
+            foreach (var btn in new[] { btnFindNext, btnFindPrev, btnReplace, btnReplaceAll, btnCloseFind })
+                StyleVsButton(btn, Color.FromArgb(62, 62, 66), Color.White);
+
+            panel.Controls.AddRange(new Control[]
             {
                 lblFind, findInput, btnFindNext, btnFindPrev, chkMatchCase,
                 lblReplace, replaceInput, btnReplace, btnReplaceAll,
                 findStatusLabel, btnCloseFind
             });
 
-            Action<bool> doFind = reverse =>
-            {
-                TextBox activeBox = editorTabs.SelectedTab == tabAsm ? asmBox : sourceBox;
-                string query = findInput.Text;
-                if (string.IsNullOrEmpty(query)) return;
-
-                StringComparison comp = chkMatchCase.Checked ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
-                string allText = activeBox.Text;
-                if (string.IsNullOrEmpty(allText)) { findStatusLabel.Text = "No text"; return; }
-
-                int startPos = activeBox.SelectionStart;
-                int foundIdx = -1;
-
-                if (!reverse)
-                {
-                    int searchFrom = startPos + activeBox.SelectionLength;
-                    if (searchFrom < allText.Length)
-                        foundIdx = allText.IndexOf(query, searchFrom, comp);
-                    if (foundIdx < 0)
-                        foundIdx = allText.IndexOf(query, 0, comp);
-                }
-                else
-                {
-                    int searchFrom = startPos - 1;
-                    if (searchFrom >= 0)
-                        foundIdx = allText.LastIndexOf(query, searchFrom, comp);
-                    if (foundIdx < 0)
-                        foundIdx = allText.LastIndexOf(query, allText.Length - 1, comp);
-                }
-
-                if (foundIdx >= 0)
-                {
-                    activeBox.Select(foundIdx, query.Length);
-                    activeBox.ScrollToCaret();
-                    activeBox.Focus();
-                    findStatusLabel.Text = "Found";
-                    findStatusLabel.ForeColor = Color.FromArgb(22, 101, 52);
-                }
-                else
-                {
-                    findStatusLabel.Text = "No match";
-                    findStatusLabel.ForeColor = Color.FromArgb(185, 28, 28);
-                }
-            };
-
-            btnFindNext.Click += (s, e) => doFind(false);
-            btnFindPrev.Click += (s, e) => doFind(true);
-
-            btnReplace.Click += (s, e) =>
-            {
-                TextBox activeBox = editorTabs.SelectedTab == tabAsm ? asmBox : sourceBox;
-                if (activeBox.ReadOnly) return;
-                string query = findInput.Text;
-                if (string.IsNullOrEmpty(query)) return;
-                StringComparison comp = chkMatchCase.Checked ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
-
-                if (activeBox.SelectionLength > 0 && activeBox.SelectedText.Equals(query, comp))
-                {
-                    activeBox.SelectedText = replaceInput.Text;
-                }
-                doFind(false);
-            };
-
-            btnReplaceAll.Click += (s, e) =>
-            {
-                TextBox activeBox = editorTabs.SelectedTab == tabAsm ? asmBox : sourceBox;
-                if (activeBox.ReadOnly) return;
-                string query = findInput.Text;
-                if (string.IsNullOrEmpty(query)) return;
-                StringComparison comp = chkMatchCase.Checked ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
-
-                string text = activeBox.Text;
-                int count = 0;
-                int idx = 0;
-                while ((idx = text.IndexOf(query, idx, comp)) >= 0)
-                {
-                    count++;
-                    idx += query.Length;
-                }
-                if (count > 0)
-                {
-                    (activeBox == asmBox ? asmUndo : sourceUndo)?.PushSnapshot();
-                    if (comp == StringComparison.Ordinal)
-                        activeBox.Text = text.Replace(query, replaceInput.Text);
-                    else
-                        activeBox.Text = Regex.Replace(text, Regex.Escape(query), replaceInput.Text.Replace("$", "$$"), RegexOptions.IgnoreCase);
-                    findStatusLabel.Text = string.Format("{0} replaced", count);
-                    findStatusLabel.ForeColor = Color.FromArgb(22, 101, 52);
-                }
-                else
-                {
-                    findStatusLabel.Text = "0 replaced";
-                    findStatusLabel.ForeColor = Color.FromArgb(100, 116, 139);
-                }
-            };
-
-            btnCloseFind.Click += (s, e) =>
-            {
-                findPanel.Visible = false;
-                TextBox activeBox = editorTabs.SelectedTab == tabAsm ? asmBox : sourceBox;
-                activeBox.Focus();
-            };
+            btnFindNext.Click += (s, e) => DoFind(false);
+            btnFindPrev.Click += (s, e) => DoFind(true);
+            btnReplace.Click += (s, e) => DoReplaceOne();
+            btnReplaceAll.Click += (s, e) => DoReplaceAll();
+            btnCloseFind.Click += (s, e) => CloseFindBar();
 
             KeyEventHandler findKeyHandler = (s, e) =>
             {
                 if (e.KeyCode == Keys.Enter)
                 {
-                    doFind(e.Shift);
+                    DoFind(e.Shift);
                     e.Handled = true;
                     e.SuppressKeyPress = true;
                 }
                 else if (e.KeyCode == Keys.Escape)
                 {
-                    findPanel.Visible = false;
-                    TextBox activeBox = editorTabs.SelectedTab == tabAsm ? asmBox : sourceBox;
-                    activeBox.Focus();
+                    CloseFindBar();
                     e.Handled = true;
                     e.SuppressKeyPress = true;
                 }
             };
             findInput.KeyDown += findKeyHandler;
             replaceInput.KeyDown += findKeyHandler;
+            return panel;
+        }
 
-            showFindBar = withReplace =>
+        private void ShowFindBar(bool withReplace)
+        {
+            findPanel.Visible = true;
+            lblReplace.Visible = withReplace;
+            replaceInput.Visible = withReplace;
+            btnReplace.Visible = withReplace;
+            btnReplaceAll.Visible = withReplace;
+
+            TextBoxBase activeBox = ActiveEditableBox;
+            if (activeBox.SelectionLength > 0 && !activeBox.SelectedText.Contains("\n"))
+                findInput.Text = activeBox.SelectedText;
+            findInput.Focus();
+            findInput.SelectAll();
+        }
+
+        private void CloseFindBar()
+        {
+            findPanel.Visible = false;
+            ActiveEditableBox.Focus();
+        }
+
+        private void DoFind(bool reverse)
+        {
+            TextBoxBase activeBox = ActiveEditableBox;
+            string query = findInput.Text;
+            if (string.IsNullOrEmpty(query)) return;
+
+            StringComparison comp = chkMatchCase.Checked ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+            string allText = activeBox.Text;
+            if (string.IsNullOrEmpty(allText)) { findStatusLabel.Text = "No text"; return; }
+
+            int startPos = activeBox.SelectionStart;
+            int foundIdx = -1;
+
+            if (!reverse)
             {
-                findPanel.Visible = true;
-                lblReplace.Visible = withReplace;
-                replaceInput.Visible = withReplace;
-                btnReplace.Visible = withReplace;
-                btnReplaceAll.Visible = withReplace;
-
-                TextBox activeBox = editorTabs.SelectedTab == tabAsm ? asmBox : sourceBox;
-                if (activeBox.SelectionLength > 0 && !activeBox.SelectedText.Contains("\n"))
-                {
-                    findInput.Text = activeBox.SelectedText;
-                }
-                findInput.Focus();
-                findInput.SelectAll();
-            };
-
-            goToLine = box =>
+                int searchFrom = startPos + activeBox.SelectionLength;
+                if (searchFrom < allText.Length)
+                    foundIdx = allText.IndexOf(query, searchFrom, comp);
+                if (foundIdx < 0)
+                    foundIdx = allText.IndexOf(query, 0, comp);
+            }
+            else
             {
-                using (var dlg = new Form
+                int searchFrom = startPos - 1;
+                if (searchFrom >= 0)
+                    foundIdx = allText.LastIndexOf(query, searchFrom, comp);
+                if (foundIdx < 0)
+                    foundIdx = allText.LastIndexOf(query, allText.Length - 1, comp);
+            }
+
+            if (foundIdx >= 0)
+            {
+                activeBox.Select(foundIdx, query.Length);
+                activeBox.ScrollToCaret();
+                activeBox.Focus();
+                findStatusLabel.Text = "Found";
+                findStatusLabel.ForeColor = Color.FromArgb(22, 101, 52);
+            }
+            else
+            {
+                findStatusLabel.Text = "No match";
+                findStatusLabel.ForeColor = Color.FromArgb(185, 28, 28);
+            }
+        }
+
+        private void DoReplaceOne()
+        {
+            TextBoxBase activeBox = ActiveEditableBox;
+            if (activeBox.ReadOnly) return;
+            string query = findInput.Text;
+            if (string.IsNullOrEmpty(query)) return;
+            StringComparison comp = chkMatchCase.Checked ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+
+            if (activeBox.SelectionLength > 0 && activeBox.SelectedText.Equals(query, comp))
+                activeBox.SelectedText = replaceInput.Text;
+            DoFind(false);
+        }
+
+        private void DoReplaceAll()
+        {
+            TextBoxBase activeBox = ActiveEditableBox;
+            if (activeBox.ReadOnly) return;
+            string query = findInput.Text;
+            if (string.IsNullOrEmpty(query)) return;
+            StringComparison comp = chkMatchCase.Checked ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+
+            string text = activeBox.Text;
+            int count = 0, idx = 0;
+            while ((idx = text.IndexOf(query, idx, comp)) >= 0)
+            {
+                count++;
+                idx += query.Length;
+            }
+
+            if (count > 0)
+            {
+                (activeBox == asmBox ? asmUndo : sourceUndo)?.PushSnapshot();
+                activeBox.Text = comp == StringComparison.Ordinal
+                    ? text.Replace(query, replaceInput.Text)
+                    : Regex.Replace(text, Regex.Escape(query), replaceInput.Text.Replace("$", "$$"), RegexOptions.IgnoreCase);
+                (activeBox == asmBox ? asmEditor : sourceEditor).MarkRestoredFromPlainText();
+                findStatusLabel.Text = string.Format("{0} replaced", count);
+                findStatusLabel.ForeColor = Color.FromArgb(22, 101, 52);
+            }
+            else
+            {
+                findStatusLabel.Text = "0 replaced";
+                findStatusLabel.ForeColor = Color.FromArgb(100, 116, 139);
+            }
+        }
+
+        // ── Editing Helpers (Go to Line, Comment, Indent, Duplicate, Move) ───
+        private void ShowGoToLineDialog(TextBoxBase box)
+        {
+            using (var dlg = new Form
+            {
+                Text = "Go to Line",
+                Width = 270,
+                Height = 140,
+                FormBorderStyle = FormBorderStyle.FixedDialog,
+                StartPosition = FormStartPosition.CenterParent,
+                MaximizeBox = false,
+                MinimizeBox = false,
+            })
+            {
+                int totalLines = box.Lines.Length;
+                int currentLine = box.GetLineFromCharIndex(box.SelectionStart) + 1;
+                var lbl = new Label { Text = string.Format("Line number (1 - {0}):", totalLines), Location = new Point(15, 15), AutoSize = true };
+                var num = new NumericUpDown { Minimum = 1, Maximum = Math.Max(1, totalLines), Value = currentLine, Location = new Point(18, 40), Width = 130 };
+                var btnGo = new Button { Text = "Go", Location = new Point(160, 38), Width = 75, Height = 26, DialogResult = DialogResult.OK };
+                dlg.Controls.AddRange(new Control[] { lbl, num, btnGo });
+                dlg.AcceptButton = btnGo;
+                if (dlg.ShowDialog(this) == DialogResult.OK)
                 {
-                    Text = "Go to Line",
-                    Width = 270,
-                    Height = 140,
-                    FormBorderStyle = FormBorderStyle.FixedDialog,
-                    StartPosition = FormStartPosition.CenterParent,
-                    MaximizeBox = false,
-                    MinimizeBox = false,
-                })
-                {
-                    int totalLines = box.Lines.Length;
-                    int currentLine = box.GetLineFromCharIndex(box.SelectionStart) + 1;
-                    var lbl = new Label { Text = string.Format("Line number (1 - {0}):", totalLines), Location = new Point(15, 15), AutoSize = true };
-                    var num = new NumericUpDown { Minimum = 1, Maximum = Math.Max(1, totalLines), Value = currentLine, Location = new Point(18, 40), Width = 130 };
-                    var btnGo = new Button { Text = "Go", Location = new Point(160, 38), Width = 75, Height = 26, DialogResult = DialogResult.OK };
-                    dlg.Controls.AddRange(new Control[] { lbl, num, btnGo });
-                    dlg.AcceptButton = btnGo;
-                    if (dlg.ShowDialog(this) == DialogResult.OK)
+                    int charIdx = box.GetFirstCharIndexFromLine((int)num.Value - 1);
+                    if (charIdx >= 0)
                     {
-                        int targetLine = (int)num.Value - 1;
-                        int charIdx = box.GetFirstCharIndexFromLine(targetLine);
-                        if (charIdx >= 0)
+                        box.SelectionStart = charIdx;
+                        box.SelectionLength = 0;
+                        box.ScrollToCaret();
+                        box.Focus();
+                    }
+                }
+            }
+        }
+
+        private void ToggleComment(TextBoxBase box)
+        {
+            int selStart = box.SelectionStart;
+            int selLen = box.SelectionLength;
+            int startLine = box.GetLineFromCharIndex(selStart);
+            int endLine = box.GetLineFromCharIndex(selStart + Math.Max(0, selLen - 1));
+
+            var lines = box.Lines;
+            if (lines == null || lines.Length == 0) return;
+
+            bool isAsm = (box == asmBox);
+            string token = isAsm ? ";" : "//";
+            string prefix = isAsm ? "; " : "// ";
+
+            bool hasNonEmpty = false;
+            bool allCommented = true;
+            for (int i = startLine; i <= endLine && i < lines.Length; i++)
+            {
+                string trimmed = lines[i].TrimStart();
+                if (trimmed.Length > 0)
+                {
+                    hasNonEmpty = true;
+                    if (!trimmed.StartsWith(token))
+                    {
+                        allCommented = false;
+                        break;
+                    }
+                }
+            }
+            if (!hasNonEmpty) allCommented = false;
+
+            for (int i = startLine; i <= endLine && i < lines.Length; i++)
+            {
+                if (allCommented)
+                {
+                    int idx = lines[i].IndexOf(token);
+                    if (idx >= 0)
+                    {
+                        int tlen = token.Length;
+                        int removeLen = (idx + tlen < lines[i].Length && lines[i][idx + tlen] == ' ') ? tlen + 1 : tlen;
+                        lines[i] = lines[i].Remove(idx, removeLen);
+                    }
+                }
+                else
+                {
+                    int indent = 0;
+                    while (indent < lines[i].Length && (lines[i][indent] == ' ' || lines[i][indent] == '\t')) indent++;
+                    lines[i] = lines[i].Insert(indent, prefix);
+                }
+            }
+
+            box.Lines = lines;
+            int newCharIndex = box.GetFirstCharIndexFromLine(startLine);
+            int endCharIndex = endLine < lines.Length - 1 ? box.GetFirstCharIndexFromLine(endLine + 1) : box.TextLength;
+            box.SelectionStart = newCharIndex >= 0 ? newCharIndex : selStart;
+            box.SelectionLength = Math.Max(0, endCharIndex - box.SelectionStart);
+            box.ScrollToCaret();
+            (isAsm ? asmEditor : sourceEditor).MarkRestoredFromPlainText();
+        }
+
+        private void HandleIndent(TextBoxBase box, bool outdent)
+        {
+            int selStart = box.SelectionStart;
+            int selLen = box.SelectionLength;
+            int startLine = box.GetLineFromCharIndex(selStart);
+            int endLine = box.GetLineFromCharIndex(selStart + Math.Max(0, selLen - 1));
+
+            if (startLine == endLine && selLen == 0 && !outdent)
+            {
+                box.SelectedText = "    ";
+                return;
+            }
+
+            var lines = box.Lines;
+            if (lines == null || lines.Length == 0) return;
+
+            for (int i = startLine; i <= endLine && i < lines.Length; i++)
+            {
+                if (outdent)
+                {
+                    if (lines[i].StartsWith("    ")) lines[i] = lines[i].Substring(4);
+                    else if (lines[i].StartsWith("\t")) lines[i] = lines[i].Substring(1);
+                    else lines[i] = lines[i].TrimStart(' ');
+                }
+                else
+                {
+                    lines[i] = "    " + lines[i];
+                }
+            }
+
+            box.Lines = lines;
+            int newStart = box.GetFirstCharIndexFromLine(startLine);
+            int newEnd = endLine < lines.Length - 1 ? box.GetFirstCharIndexFromLine(endLine + 1) : box.TextLength;
+            box.SelectionStart = newStart >= 0 ? newStart : selStart;
+            box.SelectionLength = Math.Max(0, newEnd - box.SelectionStart);
+            box.ScrollToCaret();
+            (box == asmBox ? asmEditor : sourceEditor).MarkRestoredFromPlainText();
+        }
+
+        private static void DuplicateLine(TextBoxBase box)
+        {
+            int lineIndex = box.GetLineFromCharIndex(box.SelectionStart);
+            var lines = box.Lines;
+            if (lines == null || lineIndex < 0 || lineIndex >= lines.Length) return;
+            string lineText = lines[lineIndex];
+            int charIndex = box.GetFirstCharIndexFromLine(lineIndex);
+            box.Select(charIndex + lineText.Length, 0);
+            box.SelectedText = "\r\n" + lineText;
+        }
+
+        private static void MoveLine(TextBoxBase box, bool moveUp)
+        {
+            int lineIndex = box.GetLineFromCharIndex(box.SelectionStart);
+            var lines = box.Lines;
+            if (lines == null || lineIndex < 0 || lineIndex >= lines.Length) return;
+            int target = moveUp ? lineIndex - 1 : lineIndex + 1;
+            if (target < 0 || target >= lines.Length) return;
+
+            string temp = lines[lineIndex];
+            lines[lineIndex] = lines[target];
+            lines[target] = temp;
+            box.Lines = lines;
+            int newChar = box.GetFirstCharIndexFromLine(target);
+            if (newChar >= 0) box.SelectionStart = newChar;
+        }
+
+        private void SetupEditorShortcuts(TextBoxBase box, TextUndoManager undoMgr)
+        {
+            box.KeyDown += (s, e) =>
+            {
+                if (e.Control && e.KeyCode == Keys.Z)
+                {
+                    if (e.Shift) undoMgr.Redo();
+                    else undoMgr.Undo();
+                }
+                else if (e.Control && e.KeyCode == Keys.Y)
+                {
+                    undoMgr.Redo();
+                }
+                else if (e.Control && (e.KeyCode == Keys.OemQuestion || e.KeyCode == Keys.Divide))
+                {
+                    undoMgr.PushSnapshot();
+                    ToggleComment(box);
+                    undoMgr.PushSnapshot();
+                }
+                else if (e.KeyCode == Keys.Tab)
+                {
+                    undoMgr.PushSnapshot();
+                    HandleIndent(box, e.Shift);
+                    undoMgr.PushSnapshot();
+                }
+                else if (e.Control && e.KeyCode == Keys.D)
+                {
+                    undoMgr.PushSnapshot();
+                    DuplicateLine(box);
+                    undoMgr.PushSnapshot();
+                }
+                else if (e.Alt && (e.KeyCode == Keys.Up || e.KeyCode == Keys.Down))
+                {
+                    undoMgr.PushSnapshot();
+                    MoveLine(box, e.KeyCode == Keys.Up);
+                    undoMgr.PushSnapshot();
+                }
+                else if (e.Control && e.KeyCode == Keys.F) ShowFindBar(false);
+                else if (e.Control && e.KeyCode == Keys.H) ShowFindBar(true);
+                else if (e.Control && e.KeyCode == Keys.G) ShowGoToLineDialog(box);
+                else return;
+
+                e.SuppressKeyPress = true;
+                e.Handled = true;
+            };
+        }
+
+        // ── Go to Definition (F12 — 4-Level OpenAirStrike Resolver) ───────────
+        private static string WordAtCaret(TextBoxBase box)
+        {
+            string txt = box.Text;
+            if (string.IsNullOrEmpty(txt)) return "";
+            int pos = Math.Max(0, Math.Min(txt.Length, box.SelectionStart));
+            if (box.SelectionLength > 0 && !box.SelectedText.Contains("\n"))
+                return box.SelectedText.Trim().Trim('"');
+            int s = pos;
+            while (s > 0 && (char.IsLetterOrDigit(txt[s - 1]) || txt[s - 1] == '_')) s--;
+            int e = pos;
+            while (e < txt.Length && (char.IsLetterOrDigit(txt[e]) || txt[e] == '_')) e++;
+            return e > s ? txt.Substring(s, e - s) : "";
+        }
+
+        private static string QuotedStringAtCaret(TextBoxBase box)
+        {
+            string txt = box.Text;
+            if (string.IsNullOrEmpty(txt)) return "";
+            int pos = Math.Max(0, Math.Min(txt.Length, box.SelectionStart));
+            int lineStart = txt.LastIndexOf('\n', Math.Max(0, pos - 1)) + 1;
+            int lineEnd = txt.IndexOf('\n', pos);
+            if (lineEnd < 0) lineEnd = txt.Length;
+
+            int openQ = txt.LastIndexOf('"', Math.Max(lineStart, pos - 1));
+            if (openQ < lineStart) return "";
+            int closeQ = txt.IndexOf('"', Math.Max(openQ + 1, pos));
+            if (closeQ < 0 || closeQ > lineEnd) return "";
+            return txt.Substring(openQ + 1, closeQ - openQ - 1).Trim();
+        }
+
+        private void GoToDefinition(TextBoxBase box)
+        {
+            string sym = WordAtCaret(box);
+            string quoted = QuotedStringAtCaret(box);
+            if (string.IsNullOrEmpty(sym) && string.IsNullOrEmpty(quoted)) return;
+
+            bool isAsm = (box == asmBox);
+            var lines = box.Lines;
+
+            if (!string.IsNullOrEmpty(sym))
+            {
+                // Level 1: Local routine (C-Source) or label (ASM)
+                string routinePat = isAsm
+                    ? @"^\s*" + Regex.Escape(sym) + @"\s*:"
+                    : @"^\s*routine\s+" + Regex.Escape(sym) + @"\b";
+                for (int i = 0; i < lines.Length; i++)
+                {
+                    if (Regex.IsMatch(lines[i], routinePat))
+                    {
+                        navBackStack.Push(Tuple.Create(currentFullPath, currentRelPath, editorTabs.SelectedIndex, box.SelectionStart));
+                        (isAsm ? asmEditor : sourceEditor).JumpToLine(i + 1);
+                        scriptStatusLabel.Text = "→ Jumped to " + (isAsm ? "label " : "routine ") + sym + " (Ln " + (i + 1) + "). Press Alt+Left to go back.";
+                        scriptStatusLabel.ForeColor = Color.FromArgb(147, 197, 253);
+                        return;
+                    }
+                }
+
+                // Level 2: Script variable declaration (var float v18 / var vec v20)
+                if (!isAsm)
+                {
+                    string varPat = @"^\s*var\s+(?:float|vec)\s+" + Regex.Escape(sym) + @"\b";
+                    for (int i = 0; i < lines.Length; i++)
+                    {
+                        if (Regex.IsMatch(lines[i], varPat))
                         {
-                            box.SelectionStart = charIdx;
-                            box.SelectionLength = 0;
-                            box.ScrollToCaret();
-                            box.Focus();
+                            navBackStack.Push(Tuple.Create(currentFullPath, currentRelPath, editorTabs.SelectedIndex, box.SelectionStart));
+                            sourceEditor.JumpToLine(i + 1);
+                            scriptStatusLabel.Text = "→ Jumped to variable " + sym + " (Ln " + (i + 1) + "). Press Alt+Left to go back.";
+                            scriptStatusLabel.ForeColor = Color.FromArgb(147, 197, 253);
+                            return;
                         }
                     }
                 }
-            };
 
-            Action<TextBox> toggleComment = box =>
-            {
-                int selStart = box.SelectionStart;
-                int selLen = box.SelectionLength;
-                int startLine = box.GetLineFromCharIndex(selStart);
-                int endLine = box.GetLineFromCharIndex(selStart + Math.Max(0, selLen - 1));
-
-                var lines = box.Lines;
-                if (lines == null || lines.Length == 0) return;
-
-                bool isAsm = (box == asmBox);
-                string token = isAsm ? ";" : "//";
-                string prefix = isAsm ? "; " : "// ";
-
-                bool hasNonEmpty = false;
-                bool allCommented = true;
-                for (int i = startLine; i <= endLine && i < lines.Length; i++)
+                // Level 3: OpenAirStrike Engine Builtin API (101 builtins)
+                var builtin = EngineBuiltinCatalog.Find(sym);
+                if (builtin != null)
                 {
-                    string trimmed = lines[i].TrimStart();
-                    if (trimmed.Length > 0)
+                    navBackStack.Push(Tuple.Create(currentFullPath, currentRelPath, editorTabs.SelectedIndex, box.SelectionStart));
+                    searchApiBox.Text = "";
+                    apiScopeCombo.SelectedIndex = 0;
+                    apiEngineFilterCombo.SelectedIndex = 0;
+                    PopulateApiList();
+                    editorTabs.SelectedTab = tabFuncs;
+                    foreach (ListViewItem row in funcListView.Items)
                     {
-                        hasNonEmpty = true;
-                        if (!trimmed.StartsWith(token))
+                        if (string.Equals(row.Text, builtin.Name, StringComparison.OrdinalIgnoreCase))
                         {
-                            allCommented = false;
+                            row.Selected = true;
+                            row.Focused = true;
+                            row.EnsureVisible();
+                            funcListView.Focus();
                             break;
                         }
                     }
-                }
-                if (!hasNonEmpty) allCommented = false;
-
-                for (int i = startLine; i <= endLine && i < lines.Length; i++)
-                {
-                    if (allCommented)
-                    {
-                        int idx = lines[i].IndexOf(token);
-                        if (idx >= 0)
-                        {
-                            int tlen = token.Length;
-                            int removeLen = (idx + tlen < lines[i].Length && lines[i][idx + tlen] == ' ') ? tlen + 1 : tlen;
-                            lines[i] = lines[i].Remove(idx, removeLen);
-                        }
-                    }
-                    else
-                    {
-                        int indent = 0;
-                        while (indent < lines[i].Length && (lines[i][indent] == ' ' || lines[i][indent] == '\t')) indent++;
-                        lines[i] = lines[i].Insert(indent, prefix);
-                    }
-                }
-
-                box.Lines = lines;
-                int newCharIndex = box.GetFirstCharIndexFromLine(startLine);
-                int endCharIndex = endLine < lines.Length - 1 ? box.GetFirstCharIndexFromLine(endLine + 1) : box.TextLength;
-                box.SelectionStart = newCharIndex >= 0 ? newCharIndex : selStart;
-                box.SelectionLength = Math.Max(0, endCharIndex - box.SelectionStart);
-                box.ScrollToCaret();
-            };
-
-            Action<TextBox, bool> handleIndent = (box, outdent) =>
-            {
-                int selStart = box.SelectionStart;
-                int selLen = box.SelectionLength;
-                int startLine = box.GetLineFromCharIndex(selStart);
-                int endLine = box.GetLineFromCharIndex(selStart + Math.Max(0, selLen - 1));
-
-                if (startLine == endLine && selLen == 0 && !outdent)
-                {
-                    box.SelectedText = "    ";
+                    scriptStatusLabel.Text = "→ OpenAirStrike API: " + builtin.Signature + " — " + builtin.Description + " (Alt+Left to return)";
+                    scriptStatusLabel.ForeColor = Color.FromArgb(253, 224, 71);
                     return;
                 }
+            }
 
-                var lines = box.Lines;
-                if (lines == null || lines.Length == 0) return;
-
-                for (int i = startLine; i <= endLine && i < lines.Length; i++)
-                {
-                    if (outdent)
-                    {
-                        if (lines[i].StartsWith("    ")) lines[i] = lines[i].Substring(4);
-                        else if (lines[i].StartsWith("\t")) lines[i] = lines[i].Substring(1);
-                        else lines[i] = lines[i].TrimStart(' ');
-                    }
-                    else
-                    {
-                        lines[i] = "    " + lines[i];
-                    }
-                }
-                box.Lines = lines;
-                int newStart = box.GetFirstCharIndexFromLine(startLine);
-                int newEnd = endLine < lines.Length - 1 ? box.GetFirstCharIndexFromLine(endLine + 1) : box.TextLength;
-                box.SelectionStart = newStart >= 0 ? newStart : selStart;
-                box.SelectionLength = Math.Max(0, newEnd - box.SelectionStart);
-            };
-
-            Action<TextBox> duplicateLine = box =>
+            // Level 4: Spawned object / projectile entity in quotes -> jump to its .scr script
+            string entityName = !string.IsNullOrEmpty(quoted) ? quoted : sym;
+            if (assets != null && !string.IsNullOrEmpty(entityName) && assets.Definitions.TryGetValue(entityName, out var def) && !string.IsNullOrEmpty(def.Script))
             {
-                int lineIndex = box.GetLineFromCharIndex(box.SelectionStart);
-                var lines = box.Lines;
-                if (lines == null || lineIndex < 0 || lineIndex >= lines.Length) return;
-                string lineText = lines[lineIndex];
-                int charIndex = box.GetFirstCharIndexFromLine(lineIndex);
-                box.Select(charIndex + lineText.Length, 0);
-                box.SelectedText = "\r\n" + lineText;
-            };
+                string targetRel = def.Script.Replace('/', '\\').TrimStart('\\');
+                string targetFull = Path.Combine(assets.Root, targetRel);
+                if (!File.Exists(targetFull))
+                    targetFull = Path.Combine(assets.Root, "scripts", targetRel);
 
-            Action<TextBox, bool> moveLine = (box, moveUp) =>
-            {
-                int lineIndex = box.GetLineFromCharIndex(box.SelectionStart);
-                var lines = box.Lines;
-                if (lines == null || lineIndex < 0 || lineIndex >= lines.Length) return;
-                if (moveUp && lineIndex > 0)
+                if (File.Exists(targetFull))
                 {
-                    string temp = lines[lineIndex];
-                    lines[lineIndex] = lines[lineIndex - 1];
-                    lines[lineIndex - 1] = temp;
-                    box.Lines = lines;
-                    int newChar = box.GetFirstCharIndexFromLine(lineIndex - 1);
-                    if (newChar >= 0) box.SelectionStart = newChar;
+                    if (!ConfirmDiscardChanges()) return;
+                    navBackStack.Push(Tuple.Create(currentFullPath, currentRelPath, editorTabs.SelectedIndex, box.SelectionStart));
+                    LoadScript(targetFull, targetRel);
+                    scriptStatusLabel.Text = "→ Opened entity '" + entityName + "' script (" + targetRel + "). Press Alt+Left to return.";
+                    scriptStatusLabel.ForeColor = Color.FromArgb(134, 239, 172);
+                    return;
                 }
-                else if (!moveUp && lineIndex < lines.Length - 1)
-                {
-                    string temp = lines[lineIndex];
-                    lines[lineIndex] = lines[lineIndex + 1];
-                    lines[lineIndex + 1] = temp;
-                    box.Lines = lines;
-                    int newChar = box.GetFirstCharIndexFromLine(lineIndex + 1);
-                    if (newChar >= 0) box.SelectionStart = newChar;
-                }
-            };
+                scriptStatusLabel.Text = "Entity '" + entityName + "' uses script '" + def.Script + "' (file not found in data folder).";
+                scriptStatusLabel.ForeColor = Color.FromArgb(253, 224, 71);
+                return;
+            }
 
-            sourceUndo = new TextUndoManager(sourceBox);
-            asmUndo = new TextUndoManager(asmBox);
+            scriptStatusLabel.Text = "No routine, variable, API, or entity script found for '" + entityName + "'.";
+            scriptStatusLabel.ForeColor = Color.FromArgb(156, 163, 175);
+        }
 
-            Action<TextBox, TextUndoManager> setupEditorShortcuts = (box, undoMgr) =>
+        private void NavigateBack()
+        {
+            if (navBackStack.Count == 0) return;
+            var prevLoc = navBackStack.Pop();
+            if (!string.IsNullOrEmpty(prevLoc.Item1)
+                && !string.Equals(prevLoc.Item1, currentFullPath, StringComparison.OrdinalIgnoreCase)
+                && File.Exists(prevLoc.Item1))
             {
-                box.KeyDown += (s, e) =>
-                {
-                    if (e.Control && e.KeyCode == Keys.Z)
-                    {
-                        if (e.Shift) undoMgr.Redo();
-                        else undoMgr.Undo();
-                        e.SuppressKeyPress = true;
-                        e.Handled = true;
-                        return;
-                    }
-                    if (e.Control && e.KeyCode == Keys.Y)
-                    {
-                        undoMgr.Redo();
-                        e.SuppressKeyPress = true;
-                        e.Handled = true;
-                        return;
-                    }
-                    if (e.Control && (e.KeyCode == Keys.OemQuestion || e.KeyCode == Keys.Divide))
-                    {
-                        undoMgr.PushSnapshot();
-                        toggleComment(box);
-                        undoMgr.PushSnapshot();
-                        e.SuppressKeyPress = true;
-                        e.Handled = true;
-                        return;
-                    }
-                    if (e.KeyCode == Keys.Tab)
-                    {
-                        undoMgr.PushSnapshot();
-                        handleIndent(box, e.Shift);
-                        undoMgr.PushSnapshot();
-                        e.SuppressKeyPress = true;
-                        e.Handled = true;
-                        return;
-                    }
-                    if (e.Control && e.KeyCode == Keys.D)
-                    {
-                        undoMgr.PushSnapshot();
-                        duplicateLine(box);
-                        undoMgr.PushSnapshot();
-                        e.SuppressKeyPress = true;
-                        e.Handled = true;
-                        return;
-                    }
-                    if (e.Alt && (e.KeyCode == Keys.Up || e.KeyCode == Keys.Down))
-                    {
-                        undoMgr.PushSnapshot();
-                        moveLine(box, e.KeyCode == Keys.Up);
-                        undoMgr.PushSnapshot();
-                        e.SuppressKeyPress = true;
-                        e.Handled = true;
-                        return;
-                    }
-                    if (e.Control && e.KeyCode == Keys.F)
-                    {
-                        showFindBar(false);
-                        e.SuppressKeyPress = true;
-                        e.Handled = true;
-                        return;
-                    }
-                    if (e.Control && e.KeyCode == Keys.H)
-                    {
-                        showFindBar(true);
-                        e.SuppressKeyPress = true;
-                        e.Handled = true;
-                        return;
-                    }
-                    if (e.Control && e.KeyCode == Keys.G)
-                    {
-                        goToLine(box);
-                        e.SuppressKeyPress = true;
-                        e.Handled = true;
-                        return;
-                    }
-                };
+                if (!ConfirmDiscardChanges()) return;
+                LoadScript(prevLoc.Item1, prevLoc.Item2);
+            }
+            if (prevLoc.Item3 >= 0 && prevLoc.Item3 < editorTabs.TabPages.Count)
+                editorTabs.SelectedIndex = prevLoc.Item3;
+            TextBoxBase targetBox = ActiveEditableBox;
+            targetBox.SelectionStart = Math.Max(0, Math.Min(targetBox.TextLength, prevLoc.Item4));
+            targetBox.SelectionLength = 0;
+            targetBox.ScrollToCaret();
+            ActiveCodeEditor.HighlightVisibleRange();
+            targetBox.Focus();
+        }
+
+        private void AttachEditorContextMenu(TextBoxBase box)
+        {
+            var ctx = new ContextMenuStrip();
+            ctx.Items.Add("Go to Definition (F12)", null, (s, e) => GoToDefinition(box));
+            ctx.Items.Add("Navigate Back (Alt+Left)", null, (s, e) => NavigateBack());
+            ctx.Items.Add(new ToolStripSeparator());
+            ctx.Items.Add("Cut (Ctrl+X)", null, (s, e) => box.Cut());
+            ctx.Items.Add("Copy (Ctrl+C)", null, (s, e) => box.Copy());
+            ctx.Items.Add("Paste (Ctrl+V)", null, (s, e) => box.Paste());
+            ctx.Items.Add("Select All (Ctrl+A)", null, (s, e) => box.SelectAll());
+            ctx.Items.Add(new ToolStripSeparator());
+            ctx.Items.Add("Toggle Comment (Ctrl+/)", null, (s, e) =>
+            {
+                (box == asmBox ? asmUndo : sourceUndo)?.PushSnapshot();
+                ToggleComment(box);
+            });
+            ctx.Items.Add("Find… (Ctrl+F)", null, (s, e) => ShowFindBar(false));
+            ctx.Items.Add("Find && Replace… (Ctrl+H)", null, (s, e) => ShowFindBar(true));
+            ctx.Items.Add(new ToolStripSeparator());
+            ctx.Items.Add("Check Syntax (F7)", null, (s, e) => CheckSyntaxOnly());
+            ctx.Items.Add("Compile && Save (F5)", null, (s, e) => AssembleAndSave());
+            box.ContextMenuStrip = ctx;
+        }
+
+        // ── Status Strip, API Hint Bar, Tab Events, Layout & Dialog Shortcuts ─
+        private Label BuildApiHintBar()
+        {
+            return new Label
+            {
+                Dock = DockStyle.Bottom,
+                Height = 24,
+                AutoEllipsis = true,
+                TextAlign = ContentAlignment.MiddleLeft,
+                Padding = new Padding(10, 0, 10, 0),
+                BackColor = Color.FromArgb(37, 37, 42),
+                ForeColor = Color.FromArgb(220, 220, 170),
+                Font = EditorTheme.Font("Consolas", 8.75f),
+                Visible = false,
             };
+        }
 
-            setupEditorShortcuts(sourceBox, sourceUndo);
-            setupEditorShortcuts(asmBox, asmUndo);
+        private void UpdateApiHintBar(TextBoxBase activeBox)
+        {
+            if (apiHintBar == null) return;
+            if (editorTabs.SelectedTab != tabSource && editorTabs.SelectedTab != tabAsm)
+            {
+                apiHintBar.Visible = false;
+                return;
+            }
 
+            var codeEd = activeBox == asmBox ? asmEditor : sourceEditor;
+            int curLine = activeBox.GetLineFromCharIndex(activeBox.SelectionStart) + 1;
+            if (codeEd.ErrorLine > 0 && curLine == codeEd.ErrorLine && !string.IsNullOrEmpty(codeEd.ErrorMessage))
+            {
+                apiHintBar.BackColor = Color.FromArgb(76, 28, 32);
+                apiHintBar.ForeColor = Color.FromArgb(254, 202, 202);
+                apiHintBar.Text = "✖ Error (Ln " + codeEd.ErrorLine + "): " + codeEd.ErrorMessage;
+                apiHintBar.Visible = true;
+                return;
+            }
+
+            if (ScriptEditorHints.TryFindCallOrSymbol(activeBox.Text, activeBox.SelectionStart, out string sym, out int paramIdx))
+            {
+                var builtin = EngineBuiltinCatalog.Find(sym);
+                if (builtin != null)
+                {
+                    bool warnOriginal = builtin.IsSequelOnly
+                        && targetEngineCombo != null
+                        && (targetEngineCombo.SelectedIndex == 1
+                            || (targetEngineCombo.SelectedIndex == 0 && IsOriginalGameFolder(assets?.Root)));
+                    apiHintBar.BackColor = warnOriginal ? Color.FromArgb(62, 34, 48) : Color.FromArgb(37, 37, 42);
+                    apiHintBar.ForeColor = warnOriginal ? Color.FromArgb(248, 180, 210) : Color.FromArgb(220, 220, 170);
+                    apiHintBar.Text = "ℹ " + ScriptEditorHints.FormatCallTip(builtin, paramIdx);
+                    apiHintBar.Visible = true;
+                    return;
+                }
+            }
+
+            apiHintBar.Visible = false;
+        }
+
+        private StatusStrip BuildStatusFooter()
+        {
             var editorFooter = new StatusStrip
             {
                 Dock = DockStyle.Bottom,
-                BackColor = Color.FromArgb(241, 245, 249),
+                BackColor = Color.FromArgb(0, 122, 204),
+                ForeColor = Color.White,
                 SizingGrip = false,
             };
-            var statusCursor = new ToolStripStatusLabel { Text = "Ln 1, Col 1", AutoSize = false, Width = 110 };
-            var statusDocInfo = new ToolStripStatusLabel { Text = "0 lines • 0 chars", AutoSize = false, Width = 150 };
-            var statusMode = new ToolStripStatusLabel { Text = "C-Source Mode", AutoSize = false, Width = 120 };
+            statusCursor = new ToolStripStatusLabel { Text = "Ln 1, Col 1", AutoSize = false, Width = 110, ForeColor = Color.White };
+            statusDocInfo = new ToolStripStatusLabel { Text = "0 lines • 0 chars", AutoSize = false, Width = 150, ForeColor = Color.White };
+            statusMode = new ToolStripStatusLabel { Text = "C-Source Mode", AutoSize = false, Width = 120, ForeColor = Color.White };
             var statusHelp = new ToolStripStatusLabel
             {
-                Text = "F5: Compile & Save | Ctrl+F: Find | Ctrl+/: Comment | Tab: Indent | Ctrl+Z/Y: Undo/Redo | Ctrl+G: Line | Ctrl+B: Sidebar",
+                Text = "F5: Save | F7: Check | Ctrl+F/H: Find | Ctrl+/: Comment | Alt+Z: Wrap | Ctrl+/-/0: Zoom",
                 Spring = true,
                 TextAlign = ContentAlignment.MiddleRight,
-                ForeColor = Color.FromArgb(100, 116, 139)
+                ForeColor = Color.FromArgb(224, 242, 254),
             };
-
             editorFooter.Items.AddRange(new ToolStripItem[] { statusCursor, statusDocInfo, statusMode, statusHelp });
+            return editorFooter;
+        }
 
-            Action updateCursorInfo = () =>
+        private void UpdateCursorInfo()
+        {
+            TextBoxBase activeBox = ActiveEditableBox;
+            if (editorTabs.SelectedTab == tabDiff) activeBox = diffBox;
+            else if (editorTabs.SelectedTab == tabInfo) activeBox = infoBox;
+            else if (editorTabs.SelectedTab == tabObj) activeBox = objDefBox;
+
+            int index = activeBox.SelectionStart;
+            int line = activeBox.GetLineFromCharIndex(index);
+            int firstChar = activeBox.GetFirstCharIndexFromLine(line);
+            int col = Math.Max(0, index - firstChar);
+            int lineCount = activeBox == sourceBox ? sourceEditor.LineCount
+                          : activeBox == asmBox ? asmEditor.LineCount
+                          : activeBox.Lines.Length;
+            statusCursor.Text = string.Format(CultureInfo.InvariantCulture, "Ln {0}, Col {1}", line + 1, col + 1);
+            statusDocInfo.Text = string.Format(CultureInfo.InvariantCulture, "{0} lines • {1:N0} chars", lineCount, activeBox.TextLength);
+
+            statusMode.Text = editorTabs.SelectedTab == tabSource ? "C-Source Mode"
+                            : editorTabs.SelectedTab == tabAsm ? "ASM Mode"
+                            : "View Mode";
+
+            UpdateApiHintBar(activeBox);
+            if (editorTabs.SelectedTab == tabSource || editorTabs.SelectedTab == tabAsm)
+                SyncRoutineJumpSelection(line + 1);
+        }
+
+        private void SyncRoutineJumpSelection(int oneBasedLine)
+        {
+            if (routineJumpLines.Count == 0 || routineJumpCombo.DroppedDown) return;
+            int bestIdx = -1;
+            for (int i = 0; i < routineJumpLines.Count; i++)
             {
-                TextBox activeBox = editorTabs.SelectedTab == tabAsm ? asmBox : sourceBox;
-                if (editorTabs.SelectedTab == tabDiff) activeBox = diffBox;
-                else if (editorTabs.SelectedTab == tabInfo) activeBox = infoBox;
-                else if (editorTabs.SelectedTab == tabObj) activeBox = objDefBox;
+                if (routineJumpLines[i] <= oneBasedLine) bestIdx = i;
+                else break;
+            }
+            int targetComboIdx = bestIdx >= 0 ? bestIdx + 1 : 0;
+            if (routineJumpCombo.SelectedIndex != targetComboIdx && targetComboIdx < routineJumpCombo.Items.Count)
+            {
+                syncingRoutineCombo = true;
+                try { routineJumpCombo.SelectedIndex = targetComboIdx; }
+                finally { syncingRoutineCombo = false; }
+            }
+        }
 
-                int index = activeBox.SelectionStart;
-                int line = activeBox.GetLineFromCharIndex(index);
-                int firstChar = activeBox.GetFirstCharIndexFromLine(line);
-                int col = Math.Max(0, index - firstChar);
-                statusCursor.Text = string.Format(CultureInfo.InvariantCulture, "Ln {0}, Col {1}", line + 1, col + 1);
-                statusDocInfo.Text = string.Format(CultureInfo.InvariantCulture, "{0} lines • {1:N0} chars", activeBox.Lines.Length, activeBox.TextLength);
-
-                if (editorTabs.SelectedTab == tabSource)
-                    statusMode.Text = "C-Source Mode";
-                else if (editorTabs.SelectedTab == tabAsm)
-                    statusMode.Text = "ASM Mode";
-                else
-                    statusMode.Text = "View Mode";
+        private void WireEditorChangeEvents()
+        {
+            sourceBox.KeyUp += (s, e) => UpdateCursorInfo();
+            sourceBox.MouseUp += (s, e) => UpdateCursorInfo();
+            sourceBox.TextChanged += (s, e) =>
+            {
+                if (!loadingScript && !sourceEditor.IsHighlighting)
+                {
+                    if (sourceBox.Focused) lastEditedFromSource = true;
+                    SetDirty(true);
+                }
+                UpdateCursorInfo();
             };
 
-            sourceBox.KeyUp += (s, e) => updateCursorInfo();
-            sourceBox.MouseUp += (s, e) => updateCursorInfo();
-            sourceBox.TextChanged += (s, e) => { if (sourceBox.Focused) lastEditedFromSource = true; updateCursorInfo(); };
-            asmBox.KeyUp += (s, e) => updateCursorInfo();
-            asmBox.MouseUp += (s, e) => updateCursorInfo();
-            asmBox.TextChanged += (s, e) => { if (asmBox.Focused) lastEditedFromSource = false; updateCursorInfo(); };
+            asmBox.KeyUp += (s, e) => UpdateCursorInfo();
+            asmBox.MouseUp += (s, e) => UpdateCursorInfo();
+            asmBox.TextChanged += (s, e) =>
+            {
+                if (!loadingScript && !asmEditor.IsHighlighting)
+                {
+                    if (asmBox.Focused) lastEditedFromSource = false;
+                    SetDirty(true);
+                }
+                UpdateCursorInfo();
+            };
 
             editorTabs.SelectedIndexChanged += (s, e) =>
             {
-                updateCursorInfo();
                 if (editorTabs.SelectedTab == tabDiff)
                     UpdateDiff();
                 else if (editorTabs.SelectedTab == tabSource)
                 {
                     assembleBtn.Text = "Compile && Save (F5)";
-                    assembleBtn.BackColor = Color.FromArgb(220, 252, 231);
+                    assembleBtn.BackColor = Color.FromArgb(16, 124, 65);
+                    PopulateRoutineJumpList();
+                    sourceEditor.HighlightVisibleRange();
                 }
                 else if (editorTabs.SelectedTab == tabAsm)
                 {
                     assembleBtn.Text = "Assemble && Save (F5)";
-                    assembleBtn.BackColor = Color.FromArgb(224, 231, 255);
+                    assembleBtn.BackColor = Color.FromArgb(37, 99, 235);
+                    PopulateRoutineJumpList();
+                    asmEditor.HighlightVisibleRange();
                 }
+                UpdateCursorInfo();
             };
+        }
 
-            editorContainer.Controls.Add(findPanel);
-            editorContainer.Controls.Add(editorTabs);
-            editorContainer.Controls.Add(editorFooter);
-            editorFooter.SendToBack();
-            editorTabs.BringToFront();
-            findPanel.BringToFront();
-
-            split.Panel2.Controls.Add(editorContainer);
-            Controls.Add(split);
-            split.BringToFront();
-
-            // Set and preserve sidebar width to ~270px so the editor occupies the majority of the IDE
-            Action applyLayout = () =>
+        private void ApplyInitialSplitterLayout()
+        {
+            try
             {
-                try
-                {
-                    if (split.Width > 450)
-                    {
-                        split.Panel1MinSize = 160;
-                        split.Panel2MinSize = 250;
-                        int maxDistance = split.Width - split.SplitterWidth - split.Panel2MinSize;
-                        int desired = Math.Min(300, Math.Max(180, (int)(split.Width * 0.23f)));
-                        if (desired >= split.Panel1MinSize && desired <= maxDistance)
-                            split.SplitterDistance = desired;
-                    }
-                }
-                catch (Exception logEx) { AppLog.Warn(logEx); }
-            };
-            Load += (s, e) => applyLayout();
-            Shown += (s, e) =>
-            {
-                applyLayout();
-                updateCursorInfo();
-            };
+                if (mainSplit.Width <= 450) return;
+                mainSplit.Panel1MinSize = 160;
+                mainSplit.Panel2MinSize = 250;
+                int maxDistance = mainSplit.Width - mainSplit.SplitterWidth - mainSplit.Panel2MinSize;
+                int desired = Math.Min(300, Math.Max(180, (int)(mainSplit.Width * 0.23f)));
+                if (desired >= mainSplit.Panel1MinSize && desired <= maxDistance)
+                    mainSplit.SplitterDistance = desired;
+            }
+            catch (Exception logEx) { AppLog.Warn(logEx); }
+        }
 
-            // ── Shortcuts ─────────────────────────────────────────────────────
-            KeyDown += (s, e) =>
+        private void HandleDialogKeyDown(KeyEventArgs e)
+        {
+            if (e.Control && e.KeyCode == Keys.B) { ToggleSidebar(); e.Handled = true; }
+            else if (e.KeyCode == Keys.F5 && assembleBtn.Enabled) { AssembleAndSave(); e.Handled = true; }
+            else if (e.KeyCode == Keys.F7) { CheckSyntaxOnly(); e.Handled = true; }
+            else if (e.KeyCode == Keys.F12) { GoToDefinition(ActiveEditableBox); e.Handled = true; }
+            else if (e.Alt && e.KeyCode == Keys.Left) { NavigateBack(); e.Handled = true; }
+            else if (e.KeyCode == Keys.F3)
             {
-                if (e.Control && e.KeyCode == Keys.B)
+                if (string.IsNullOrEmpty(findInput.Text))
                 {
-                    split.Panel1Collapsed = !split.Panel1Collapsed;
-                    sidebarToggleBtn.Text = split.Panel1Collapsed ? "📁 Show Scripts (Ctrl+B)" : "📁 Scripts (Ctrl+B)";
-                    e.Handled = true;
+                    string w = WordAtCaret(ActiveEditableBox);
+                    if (!string.IsNullOrEmpty(w)) findInput.Text = w;
                 }
-                else if (e.KeyCode == Keys.F5 && assembleBtn.Enabled)
-                {
-                    AssembleAndSave();
-                    e.Handled = true;
-                }
-                else if (e.Control && e.KeyCode == Keys.S && assembleBtn.Enabled)
-                {
-                    AssembleAndSave();
-                    e.Handled = true;
-                }
-                else if (e.Control && e.KeyCode == Keys.O)
-                {
-                    OpenExternalScrFile();
-                    e.Handled = true;
-                }
-                else if (e.Control && e.KeyCode == Keys.F)
-                {
-                    showFindBar(false);
-                    e.Handled = true;
-                }
-                else if (e.Control && e.KeyCode == Keys.H)
-                {
-                    showFindBar(true);
-                    e.Handled = true;
-                }
-                else if (e.Control && e.KeyCode == Keys.G)
-                {
-                    TextBox active = editorTabs.SelectedTab == tabAsm ? asmBox : sourceBox;
-                    goToLine(active);
-                    e.Handled = true;
-                }
-                else if (e.KeyCode == Keys.Escape && findPanel.Visible)
-                {
-                    findPanel.Visible = false;
-                    TextBox active = editorTabs.SelectedTab == tabAsm ? asmBox : sourceBox;
-                    active.Focus();
-                    e.Handled = true;
-                }
-            };
-
-            // Initial scan & selection
-            ScanScripts(initialScriptPath);
+                DoFind(e.Shift);
+                e.Handled = true;
+            }
+            else if (e.Alt && e.KeyCode == Keys.Z)
+            {
+                bool wrapped = ActiveCodeEditor.ToggleWordWrap();
+                scriptStatusLabel.Text = wrapped ? "Word wrap enabled." : "Word wrap disabled.";
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+            }
+            else if (e.Control && (e.KeyCode == Keys.Oemplus || e.KeyCode == Keys.Add))
+            {
+                sourceEditor.ZoomIn();
+                asmEditor.ZoomIn();
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+            }
+            else if (e.Control && (e.KeyCode == Keys.OemMinus || e.KeyCode == Keys.Subtract))
+            {
+                sourceEditor.ZoomOut();
+                asmEditor.ZoomOut();
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+            }
+            else if (e.Control && (e.KeyCode == Keys.D0 || e.KeyCode == Keys.NumPad0))
+            {
+                sourceEditor.ResetZoom();
+                asmEditor.ResetZoom();
+                e.Handled = true;
+                e.SuppressKeyPress = true;
+            }
+            else if (e.Control && e.KeyCode == Keys.S && assembleBtn.Enabled) { AssembleAndSave(); e.Handled = true; }
+            else if (e.Control && e.KeyCode == Keys.O) { OpenExternalScrFile(); e.Handled = true; }
+            else if (e.Control && e.KeyCode == Keys.F) { ShowFindBar(false); e.Handled = true; }
+            else if (e.Control && e.KeyCode == Keys.H) { ShowFindBar(true); e.Handled = true; }
+            else if (e.Control && e.KeyCode == Keys.G) { ShowGoToLineDialog(ActiveEditableBox); e.Handled = true; }
+            else if (e.KeyCode == Keys.Escape && findPanel.Visible) { CloseFindBar(); e.Handled = true; }
         }
 
         private void ScanScripts(string preselectPath = null)
@@ -1398,8 +1818,9 @@ namespace AirstrikeStudio
                         item.CallsWaypoints = scr.CallsWaypointFunctions;
                         item.InstructionCount = scr.Code.Count;
                     }
-                    catch
+                    catch (Exception logEx)
                     {
+                        AppLog.Warn(logEx);
                         item.InstructionCount = 0;
                     }
 
@@ -1485,90 +1906,235 @@ namespace AirstrikeStudio
             scriptList.EndUpdate();
         }
 
-        private void LoadScript(string fullPath, string relPath)
+        private void SetDirty(bool dirty)
         {
-            currentFullPath = fullPath;
-            currentRelPath = relPath;
+            if (isDirty == dirty) return;
+            isDirty = dirty;
+            string name = string.IsNullOrEmpty(currentRelPath) ? "No script selected" : currentRelPath;
+            scriptTitleLabel.Text = isDirty ? name + " *" : name;
+            Text = (isDirty ? "● " : "") + name + " — Script Studio";
+        }
 
-            scriptTitleLabel.Text = relPath;
-
-            if (!File.Exists(fullPath))
+        private bool ConfirmDiscardChanges()
+        {
+            if (!isDirty || string.IsNullOrEmpty(currentFullPath)) return true;
+            var res = MessageBox.Show(
+                this,
+                "You have unsaved edits in:\r\n" + currentRelPath + "\r\n\r\nCompile & save before continuing?",
+                "Unsaved Script Changes",
+                MessageBoxButtons.YesNoCancel,
+                MessageBoxIcon.Question);
+            if (res == DialogResult.Cancel) return false;
+            if (res == DialogResult.Yes)
             {
-                scriptStatusLabel.Text = "File not found: " + fullPath;
-                sourceBox.Text = "// File missing on disk:\r\n// " + fullPath;
-                asmBox.Text = "";
-                diffBox.Text = "No file on disk.";
-                infoBox.Text = "Missing file.";
-                objDefBox.Text = "";
-                assembleBtn.Enabled = false;
-                return;
+                AssembleAndSave();
+                return !isDirty;
             }
+            SetDirty(false);
+            return true;
+        }
 
+        private void PopulateRoutineJumpList()
+        {
+            bool isAsm = editorTabs.SelectedTab == tabAsm;
+            syncingRoutineCombo = true;
+            routineJumpCombo.BeginUpdate();
             try
             {
-                byte[] bytes = File.ReadAllBytes(fullPath);
-                currentScr = ScrFile.Parse(bytes);
+                routineJumpCombo.Items.Clear();
+                routineJumpLines.Clear();
+                routineJumpCombo.Items.Add(isAsm ? "Jump to Label…" : "Jump to Routine…");
 
-                originalDiskAsm = currentScr.Disassemble().Replace("\r\n", "\n").Replace("\n", "\r\n");
-                asmBox.Text = originalDiskAsm;
-                sourceBox.Text = currentScr.DecompileToSource().Replace("\r\n", "\n").Replace("\n", "\r\n");
-                infoBox.Text = currentScr.BuildInfoSummary(fullPath);
-                lastEditedFromSource = true;
-
-                sourceUndo?.ResetHistory();
-                asmUndo?.ResetHistory();
-
-                // Populate Engine API tab & check compatibility
-                PopulateApiList();
-                CheckScriptCompatibility();
-
-                // Populate Object definitions tab
-                var defsSummary = new StringBuilder();
-                if (assets != null)
+                string text = isAsm ? asmBox.Text : sourceBox.Text;
+                foreach (var entry in ScriptEditorHints.ParseRoutines(text, isAsm))
                 {
-                    var matching = assets.Definitions.Values.Where(d =>
-                        !string.IsNullOrEmpty(d.Script) &&
-                        (d.Script.Equals(relPath, StringComparison.OrdinalIgnoreCase) ||
-                         Path.GetFileName(d.Script).Equals(Path.GetFileName(relPath), StringComparison.OrdinalIgnoreCase))).ToList();
-
-                    if (matching.Count > 0)
-                    {
-                        defsSummary.AppendLine("// Objects using this script as their default in data/objects:");
-                        foreach (var m in matching)
-                        {
-                            defsSummary.AppendLine("// ── " + m.Name + " (" + Path.GetFileName(m.Source) + ") ──");
-                            defsSummary.AppendLine(m.Name + " {");
-                            if (!string.IsNullOrEmpty(m.Model))  defsSummary.AppendLine("  model  \"" + m.Model + "\"");
-                            if (!string.IsNullOrEmpty(m.Skin))   defsSummary.AppendLine("  skin   \"" + m.Skin + "\"");
-                            defsSummary.AppendLine("  script \"" + m.Script + "\"");
-                            defsSummary.AppendLine("}");
-                            defsSummary.AppendLine();
-                        }
-                    }
-                    else
-                    {
-                        defsSummary.AppendLine("// No loaded .obj definitions set this script as their default.");
-                        defsSummary.AppendLine("// It may be assigned via map overrides or triggered by other scripts.");
-                    }
+                    routineJumpCombo.Items.Add(entry.Item1);
+                    routineJumpLines.Add(entry.Item2);
                 }
-                objDefBox.Text = defsSummary.ToString();
+                routineJumpCombo.SelectedIndex = 0;
+            }
+            finally
+            {
+                routineJumpCombo.EndUpdate();
+                syncingRoutineCombo = false;
+            }
+        }
 
-                string wpTag = currentScr.CallsWaypointFunctions ? " • [Waypoints: YES]" : "";
+        private void TryJumpToErrorLine(string errorMessage, bool isSource)
+        {
+            if (string.IsNullOrEmpty(errorMessage)) return;
+            var m = Regex.Match(errorMessage, @"\bline\s+(\d+)", RegexOptions.IgnoreCase);
+            if (m.Success && int.TryParse(m.Groups[1].Value, out int lineNum) && lineNum > 0)
+            {
+                if (isSource)
+                {
+                    editorTabs.SelectedIndex = 0;
+                    sourceEditor.SetErrorLine(lineNum, errorMessage);
+                }
+                else
+                {
+                    editorTabs.SelectedIndex = 1;
+                    asmEditor.SetErrorLine(lineNum, errorMessage);
+                }
+                UpdateCursorInfo();
+            }
+        }
+
+        private void CheckSyntaxOnly()
+        {
+            if (string.IsNullOrEmpty(currentFullPath)) return;
+            bool fromSource = editorTabs.SelectedIndex == 0
+                || (editorTabs.SelectedIndex != 1 && lastEditedFromSource);
+            try
+            {
+                ScrFile built = fromSource
+                    ? ScrFile.CompileSource(sourceBox.Text)
+                    : ScrFile.Assemble(asmBox.Text);
+                byte[] bytes = built.Build();
+                sourceEditor.ClearErrorLine();
+                asmEditor.ClearErrorLine();
+                PopulateRoutineJumpList();
+                UpdateCursorInfo();
                 scriptStatusLabel.Text = string.Format(CultureInfo.InvariantCulture,
-                    "{0:N0} bytes • {1} instructions • {2} slots • Active: {3}{4}",
-                    bytes.Length, currentScr.Code.Count, currentScr.Slots, currentScr.ActiveEntryRoles(), wpTag);
-
-                assembleBtn.Enabled = true;
-                UpdateDiff();
+                    "✔ Syntax OK ({0}) — {1:N0} bytes, {2} instructions (not saved to disk).",
+                    fromSource ? "C-Source" : "ASM", bytes.Length, built.Code.Count);
+                scriptStatusLabel.ForeColor = Color.FromArgb(134, 239, 172);
             }
             catch (Exception ex)
             {
-                scriptStatusLabel.Text = "Parse error: " + ex.Message;
-                sourceBox.Text = "// Failed to parse RCSL: " + ex.Message;
-                asmBox.Text = "";
-                diffBox.Text = ex.ToString();
-                infoBox.Text = ex.ToString();
-                assembleBtn.Enabled = false;
+                scriptStatusLabel.Text = "❌ Syntax error: " + ex.Message;
+                scriptStatusLabel.ForeColor = Color.FromArgb(252, 165, 165);
+                TryJumpToErrorLine(ex.Message, fromSource);
+                MessageBox.Show(this, ex.Message, fromSource ? "C-Source Syntax Error" : "Assembly Syntax Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+        }
+
+        private void RestoreFromBackup()
+        {
+            if (string.IsNullOrEmpty(currentFullPath)) return;
+            string bak = currentFullPath + ".bak";
+            if (!File.Exists(bak))
+            {
+                MessageBox.Show(this, "No .bak backup exists for this script yet.", "Restore Backup", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            if (MessageBox.Show(this,
+                "Restore original script from backup?\r\n\r\n" + bak,
+                "Restore Original Backup",
+                MessageBoxButtons.YesNo,
+                MessageBoxIcon.Warning) != DialogResult.Yes)
+                return;
+
+            try
+            {
+                File.Copy(bak, currentFullPath, overwrite: true);
+                SetDirty(false);
+                LoadScript(currentFullPath, currentRelPath);
+                scriptStatusLabel.Text = "✔ Restored original script from .bak backup.";
+                scriptStatusLabel.ForeColor = Color.FromArgb(134, 239, 172);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "Could not restore backup: " + ex.Message, "Restore Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private void LoadScript(string fullPath, string relPath)
+        {
+            loadingScript = true;
+            try
+            {
+                currentFullPath = fullPath;
+                currentRelPath = relPath;
+
+                isDirty = false;
+                scriptTitleLabel.Text = relPath;
+                Text = relPath + " — Script Studio";
+                scriptStatusLabel.ForeColor = Color.FromArgb(156, 163, 175);
+
+                if (!File.Exists(fullPath))
+                {
+                    scriptStatusLabel.Text = "File not found: " + fullPath;
+                    sourceEditor.SetTextAndHighlight("// File missing on disk:\r\n// " + fullPath);
+                    asmEditor.SetTextAndHighlight("");
+                    diffBox.Text = "No file on disk.";
+                    infoBox.Text = "Missing file.";
+                    objDefBox.Text = "";
+                    assembleBtn.Enabled = false;
+                    return;
+                }
+
+                try
+                {
+                    byte[] bytes = File.ReadAllBytes(fullPath);
+                    currentScr = ScrFile.Parse(bytes);
+
+                    originalDiskAsm = currentScr.Disassemble().Replace("\r\n", "\n").Replace("\n", "\r\n");
+                    asmEditor.SetTextAndHighlight(originalDiskAsm);
+                    sourceEditor.SetTextAndHighlight(currentScr.DecompileToSource().Replace("\r\n", "\n").Replace("\n", "\r\n"));
+                    infoBox.Text = currentScr.BuildInfoSummary(fullPath);
+                    lastEditedFromSource = true;
+
+                    sourceUndo?.ResetHistory();
+                    asmUndo?.ResetHistory();
+                    PopulateRoutineJumpList();
+
+                    // Populate Engine API tab & check compatibility
+                    PopulateApiList();
+                    CheckScriptCompatibility();
+
+                    // Populate Object definitions tab
+                    var defsSummary = new StringBuilder();
+                    if (assets != null)
+                    {
+                        var matching = assets.Definitions.Values.Where(d =>
+                            !string.IsNullOrEmpty(d.Script) &&
+                            (d.Script.Equals(relPath, StringComparison.OrdinalIgnoreCase) ||
+                             Path.GetFileName(d.Script).Equals(Path.GetFileName(relPath), StringComparison.OrdinalIgnoreCase))).ToList();
+
+                        if (matching.Count > 0)
+                        {
+                            defsSummary.AppendLine("// Objects using this script as their default in data/objects:");
+                            foreach (var m in matching)
+                            {
+                                defsSummary.AppendLine("// ── " + m.Name + " (" + Path.GetFileName(m.Source) + ") ──");
+                                defsSummary.AppendLine(m.Name + " {");
+                                if (!string.IsNullOrEmpty(m.Model))  defsSummary.AppendLine("  model  \"" + m.Model + "\"");
+                                if (!string.IsNullOrEmpty(m.Skin))   defsSummary.AppendLine("  skin   \"" + m.Skin + "\"");
+                                defsSummary.AppendLine("  script \"" + m.Script + "\"");
+                                defsSummary.AppendLine("}");
+                                defsSummary.AppendLine();
+                            }
+                        }
+                        else
+                        {
+                            defsSummary.AppendLine("// No loaded .obj definitions set this script as their default.");
+                            defsSummary.AppendLine("// It may be assigned via map overrides or triggered by other scripts.");
+                        }
+                    }
+                    objDefBox.Text = defsSummary.ToString();
+
+                    string wpTag = currentScr.CallsWaypointFunctions ? " • [Waypoints: YES]" : "";
+                    scriptStatusLabel.Text = string.Format(CultureInfo.InvariantCulture,
+                        "{0:N0} bytes • {1} instructions • {2} slots • Active: {3}{4}",
+                        bytes.Length, currentScr.Code.Count, currentScr.Slots, currentScr.ActiveEntryRoles(), wpTag);
+
+                    assembleBtn.Enabled = true;
+                    UpdateDiff();
+                }
+                catch (Exception ex)
+                {
+                    scriptStatusLabel.Text = "Parse error: " + ex.Message;
+                    sourceEditor.SetTextAndHighlight("// Failed to parse RCSL: " + ex.Message);
+                    asmEditor.SetTextAndHighlight("");
+                    diffBox.Text = ex.ToString();
+                    infoBox.Text = ex.ToString();
+                    assembleBtn.Enabled = false;
+                }
+            }
+            finally
+            {
+                loadingScript = false;
             }
         }
 
@@ -1578,15 +2144,22 @@ namespace AirstrikeStudio
             try
             {
                 var built = ScrFile.CompileSource(sourceBox.Text);
-                asmBox.Text = built.Disassemble().Replace("\r\n", "\n").Replace("\n", "\r\n");
+                loadingScript = true;
+                try
+                {
+                    asmEditor.SetTextAndHighlight(built.Disassemble().Replace("\r\n", "\n").Replace("\n", "\r\n"));
+                }
+                finally { loadingScript = false; }
                 infoBox.Text = built.BuildInfoSummary(currentFullPath);
                 UpdateDiff();
                 lastEditedFromSource = false;
                 editorTabs.SelectedIndex = 1; // switch to tabAsm
-                scriptStatusLabel.Text = "Compiled C source -> " + built.Code.Count + " instructions (preview in ASM tab).";
+                scriptStatusLabel.Text = "✔ Compiled C source -> " + built.Code.Count + " instructions (preview in ASM tab).";
+                scriptStatusLabel.ForeColor = Color.FromArgb(134, 239, 172);
             }
             catch (Exception ex)
             {
+                TryJumpToErrorLine(ex.Message, true);
                 MessageBox.Show(this, ex.Message, "C-Source Compilation Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
@@ -1603,12 +2176,16 @@ namespace AirstrikeStudio
                 if (fromSource)
                 {
                     built = ScrFile.CompileSource(sourceBox.Text);
-                    asmBox.Text = built.Disassemble().Replace("\r\n", "\n").Replace("\n", "\r\n");
+                    loadingScript = true;
+                    try { asmEditor.SetTextAndHighlight(built.Disassemble().Replace("\r\n", "\n").Replace("\n", "\r\n")); }
+                    finally { loadingScript = false; }
                 }
                 else
                 {
                     built = ScrFile.Assemble(asmBox.Text);
-                    sourceBox.Text = built.DecompileToSource().Replace("\r\n", "\n").Replace("\n", "\r\n");
+                    loadingScript = true;
+                    try { sourceEditor.SetTextAndHighlight(built.DecompileToSource().Replace("\r\n", "\n").Replace("\n", "\r\n")); }
+                    finally { loadingScript = false; }
                 }
 
                 byte[] bytes = built.Build();
@@ -1619,9 +2196,15 @@ namespace AirstrikeStudio
 
                 File.WriteAllBytes(currentFullPath, bytes);
 
-                originalDiskAsm = asmBox.Text;
+                originalDiskAsm = asmBox.Text.Replace("\r\n", "\n").Replace("\n", "\r\n");
                 infoBox.Text = built.BuildInfoSummary(currentFullPath);
-                scriptStatusLabel.Text = (fromSource ? "Compiled C-source" : "Assembled") + " & saved " + bytes.Length + " bytes to " + Path.GetFileName(currentFullPath) + " (backup at .bak)";
+                sourceEditor.ClearErrorLine();
+                asmEditor.ClearErrorLine();
+                SetDirty(false);
+                PopulateRoutineJumpList();
+                UpdateCursorInfo();
+                scriptStatusLabel.Text = "✔ " + (fromSource ? "Compiled C-source" : "Assembled") + " & saved " + bytes.Length + " bytes to " + Path.GetFileName(currentFullPath) + " (backup at .bak)";
+                scriptStatusLabel.ForeColor = Color.FromArgb(134, 239, 172);
                 UpdateDiff();
 
                 MessageBox.Show(this,
@@ -1634,6 +2217,7 @@ namespace AirstrikeStudio
             }
             catch (Exception ex)
             {
+                TryJumpToErrorLine(ex.Message, fromSource);
                 MessageBox.Show(this, ex.Message, fromSource ? "C-Source Compilation Error" : "Assembly / Build Error", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
@@ -1872,9 +2456,9 @@ namespace AirstrikeStudio
                     if (op == 0x1C || op == 0x1D) // CALL or CALLP
                     {
                         int fIdx = instr.Item2;
-                        if (fIdx >= 0 && fIdx < currentScr.Funcs.Count)
+                        if (fIdx < 0 && -fIdx <= currentScr.Funcs.Count)
                         {
-                            string fName = currentScr.Funcs[fIdx];
+                            string fName = currentScr.Funcs[-fIdx - 1];
                             funcCalls[fName] = funcCalls.ContainsKey(fName) ? funcCalls[fName] + 1 : 1;
                         }
                     }
@@ -1943,17 +2527,17 @@ namespace AirstrikeStudio
                 {
                     if (isOriginalTarget && calls > 0)
                     {
-                        row.ForeColor = Color.DarkRed;
-                        row.BackColor = Color.FromArgb(254, 242, 242);
+                        row.ForeColor = Color.FromArgb(252, 165, 165);
+                        row.BackColor = Color.FromArgb(69, 10, 10);
                     }
                     else
                     {
-                        row.ForeColor = Color.FromArgb(120, 20, 140);
+                        row.ForeColor = Color.FromArgb(216, 180, 254);
                     }
                 }
                 else
                 {
-                    row.ForeColor = Color.FromArgb(20, 80, 40);
+                    row.ForeColor = Color.FromArgb(134, 239, 172);
                 }
 
                 funcListView.Items.Add(row);
@@ -1981,18 +2565,18 @@ namespace AirstrikeStudio
                 if (isOriginalTarget)
                 {
                     scriptStatusLabel.Text = "⚠ Compatibility Warning: Script calls Sequel-only builtins (" + callList + "). Will fail on original AirStrike3D.exe!";
-                    scriptStatusLabel.ForeColor = Color.DarkRed;
+                    scriptStatusLabel.ForeColor = Color.FromArgb(252, 165, 165);
                 }
                 else
                 {
                     scriptStatusLabel.Text = "ℹ Sequel builtins active: " + callList + " (Supported in AS2, Gulf Thunder & OpenAirStrike).";
-                    scriptStatusLabel.ForeColor = Color.FromArgb(112, 26, 117);
+                    scriptStatusLabel.ForeColor = Color.FromArgb(216, 180, 254);
                 }
             }
             else
             {
                 scriptStatusLabel.Text = "✔ 100% Compatible with all engines (Original AirStrike 3D, AS2, Gulf & OpenAirStrike).";
-                scriptStatusLabel.ForeColor = Color.FromArgb(22, 101, 52);
+                scriptStatusLabel.ForeColor = Color.FromArgb(134, 239, 172);
             }
         }
 

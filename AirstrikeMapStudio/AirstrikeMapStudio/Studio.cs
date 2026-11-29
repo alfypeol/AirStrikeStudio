@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.IO;
 using System.Linq;
 using System.Drawing;
@@ -44,7 +44,7 @@ namespace AirstrikeStudio
             Height = 600;
             MinimumSize = new Size(600, 400);
             StartPosition = FormStartPosition.CenterScreen;
-            Font = new Font("Segoe UI", 10);
+            Font = EditorTheme.Font("Segoe UI", 10);
             BackColor = Color.FromArgb(24, 31, 40);
             ForeColor = Color.FromArgb(224, 232, 242);
             KeyPreview = true;
@@ -86,7 +86,7 @@ namespace AirstrikeStudio
             var titleLabel = new Label
             {
                 Text = "Airstrike Map Studio",
-                Font = new Font("Segoe UI", 26, FontStyle.Bold),
+                Font = EditorTheme.Font("Segoe UI", 26, FontStyle.Bold),
                 ForeColor = Color.White,
                 AutoSize = true,
                 Location = new Point(40, 40)
@@ -95,7 +95,7 @@ namespace AirstrikeStudio
             var subLabel = new Label
             {
                 Text = "3D Editor Workspace",
-                Font = new Font("Segoe UI", 14),
+                Font = EditorTheme.Font("Segoe UI", 14),
                 ForeColor = Color.LightSteelBlue,
                 AutoSize = true,
                 Location = new Point(44, 90)
@@ -104,7 +104,7 @@ namespace AirstrikeStudio
             var openButton = new Button
             {
                 Text = "Open Map in 3D Editor",
-                Font = new Font("Segoe UI", 12, FontStyle.Bold),
+                Font = EditorTheme.Font("Segoe UI", 12, FontStyle.Bold),
                 Size = new Size(240, 45),
                 Location = new Point(44, 150)
             };
@@ -113,7 +113,7 @@ namespace AirstrikeStudio
             var newButton = new Button
             {
                 Text = "Create New Map",
-                Font = new Font("Segoe UI", 12),
+                Font = EditorTheme.Font("Segoe UI", 12),
                 Size = new Size(240, 45),
                 Location = new Point(44, 210)
             };
@@ -122,7 +122,7 @@ namespace AirstrikeStudio
             var scriptStudioButton = new Button
             {
                 Text = "Script Studio (.scr)",
-                Font = new Font("Segoe UI", 12),
+                Font = EditorTheme.Font("Segoe UI", 12),
                 Size = new Size(240, 45),
                 Location = new Point(44, 270)
             };
@@ -136,17 +136,92 @@ namespace AirstrikeStudio
             var dropHint = new Label
             {
                 Text = "Tip: Drag & drop any .hsc map file onto this window to open it in 3D.",
-                Font = new Font("Segoe UI", 9f),
+                Font = EditorTheme.Font("Segoe UI", 9f),
                 ForeColor = Color.FromArgb(148, 163, 184),
                 AutoSize = true,
-                Location = new Point(44, 365)
+                Location = new Point(44, 415)
             };
+
+            var recentHeader = new Label
+            {
+                Text = "Recent Maps (double-click to open)",
+                Font = EditorTheme.Font("Segoe UI", 10f, FontStyle.Bold),
+                ForeColor = Color.LightSteelBlue,
+                AutoSize = true,
+                Location = new Point(320, 125)
+            };
+
+            var recentList = new ListBox
+            {
+                Location = new Point(320, 150),
+                Size = new Size(340, 165),
+                Anchor = AnchorStyles.Top | AnchorStyles.Bottom | AnchorStyles.Left | AnchorStyles.Right,
+                BackColor = Color.FromArgb(30, 41, 59),
+                ForeColor = Color.FromArgb(226, 232, 240),
+                BorderStyle = BorderStyle.FixedSingle,
+                Font = EditorTheme.Font("Segoe UI", 9.5f),
+                IntegralHeight = false
+            };
+
+            var recentMapPaths = new List<string>();
+            Action refreshLauncherRecent = () =>
+            {
+                recentList.BeginUpdate();
+                try
+                {
+                    recentList.Items.Clear();
+                    recentMapPaths.Clear();
+                    string prefsPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "editor-preferences.txt");
+                    var prefs = WorkspacePreferences.Read(prefsPath);
+                    if (prefs.RecentMaps != null)
+                    {
+                        foreach (string p in prefs.RecentMaps)
+                        {
+                            if (!string.IsNullOrWhiteSpace(p) && File.Exists(p))
+                            {
+                                recentMapPaths.Add(p);
+                                recentList.Items.Add(Path.GetFileName(p) + "   —   " + Path.GetDirectoryName(p));
+                            }
+                        }
+                    }
+                    if (recentList.Items.Count == 0)
+                        recentList.Items.Add("(No recent maps yet)");
+                }
+                finally
+                {
+                    recentList.EndUpdate();
+                }
+            };
+            Action openSelectedRecent = () =>
+            {
+                int idx = recentList.SelectedIndex;
+                if (idx >= 0 && idx < recentMapPaths.Count)
+                {
+                    string target = recentMapPaths[idx];
+                    Run(() => OpenMapIn3D(target));
+                    refreshLauncherRecent();
+                }
+            };
+            recentList.DoubleClick += (s, e) => openSelectedRecent();
+            recentList.KeyDown += (s, e) =>
+            {
+                if (e.KeyCode == Keys.Enter)
+                {
+                    openSelectedRecent();
+                    e.Handled = true;
+                    e.SuppressKeyPress = true;
+                }
+            };
+            Activated += (s, e) => refreshLauncherRecent();
+            refreshLauncherRecent();
 
             launcherPanel.Controls.Add(titleLabel);
             launcherPanel.Controls.Add(subLabel);
             launcherPanel.Controls.Add(openButton);
             launcherPanel.Controls.Add(newButton);
             launcherPanel.Controls.Add(scriptStudioButton);
+            launcherPanel.Controls.Add(recentHeader);
+            launcherPanel.Controls.Add(recentList);
             launcherPanel.Controls.Add(mapInfo);
             launcherPanel.Controls.Add(dropHint);
 
@@ -374,6 +449,19 @@ namespace AirstrikeStudio
             }
         }
 
+        void OpenCutsceneEditorStandalone(string initialCutscenePath = null)
+        {
+            if (string.IsNullOrEmpty(assets.Root) || !Directory.Exists(assets.Root))
+            {
+                PickAssets();
+                if (string.IsNullOrEmpty(assets.Root) || !Directory.Exists(assets.Root)) return;
+            }
+            using (var dlg = new CutsceneEditorDialog(assets.Root, null, initialCutscenePath))
+            {
+                dlg.ShowDialog(this);
+            }
+        }
+
         void OpenGlWorkspace()
         {
             if (map == null) return;
@@ -434,6 +522,7 @@ namespace AirstrikeStudio
                         () => new TestMissionSession(assets.Root).Active,
                         () => VerifyCurrentMapHeadless(viewer));
                     viewer.ConnectDocumentState(() => dirty);
+                    viewer.ConnectUndoCounts(() => undo.Count, () => redo.Count);
                     viewer.ConnectRecoveryStatus(() => recoveryStatus);
                     viewer.ConnectNewDocument(() => CreateNewDocument(viewer));
                     viewer.ConnectMissionSettings(() => EditMissionSettings(viewer));
@@ -795,7 +884,7 @@ namespace AirstrikeStudio
                 FormBorderStyle = FormBorderStyle.FixedDialog,
                 MaximizeBox = false,
                 MinimizeBox = false,
-                Font = new Font("Segoe UI", 9),
+                Font = EditorTheme.Font("Segoe UI", 9),
             })
             {
                 var boxes = new List<TextBox>();

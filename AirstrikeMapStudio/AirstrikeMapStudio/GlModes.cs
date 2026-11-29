@@ -107,8 +107,18 @@ namespace AirstrikeStudio
         {
             editingChecks[mode] = check;
 
+            check.Appearance = Appearance.Button;
+            check.FlatStyle = FlatStyle.Flat;
+            check.AutoSize = true;
+            check.TextAlign = System.Drawing.ContentAlignment.MiddleCenter;
+            check.Padding = new Padding(6, 1, 6, 1);
+            check.Margin = new Padding(3, 2, 3, 2);
+            check.Cursor = Cursors.Hand;
+            StyleEditingModeCheck(check, mode, check.Checked);
+
             check.CheckedChanged += (s, e) =>
             {
+                StyleEditingModeCheck(check, mode, check.Checked);
                 if (syncingEditingChecks) return;
                 if (check.Checked) Preview.SetEditingMode(mode);
                 else if (Preview.ActiveEditingMode == mode) Preview.SetEditingMode(EditingMode.Select);
@@ -120,10 +130,74 @@ namespace AirstrikeStudio
                 try
                 {
                     foreach (var item in editingChecks)
-                        item.Value.Checked = Preview.ActiveEditingMode == item.Key;
+                    {
+                        bool active = Preview.ActiveEditingMode == item.Key;
+                        item.Value.Checked = active;
+                        StyleEditingModeCheck(item.Value, item.Key, active);
+                    }
                 }
                 finally { syncingEditingChecks = false; }
             };
+        }
+
+        internal void RefreshEditingModeToggles()
+        {
+            foreach (var kv in editingChecks)
+                StyleEditingModeCheck(kv.Value, kv.Key, kv.Value.Checked);
+        }
+
+        private void StyleEditingModeCheck(CheckBox check, EditingMode mode, bool active)
+        {
+            if (check == null || check.IsDisposed) return;
+
+            if (!active)
+            {
+                check.Font = EditorTheme.UiRegular;
+                check.BackColor = DarkModeEnabled
+                    ? System.Drawing.Color.FromArgb(51, 65, 85)
+                    : System.Drawing.Color.FromArgb(241, 245, 249);
+                check.ForeColor = DarkModeEnabled
+                    ? System.Drawing.Color.FromArgb(226, 232, 240)
+                    : System.Drawing.SystemColors.ControlText;
+                check.FlatAppearance.BorderColor = DarkModeEnabled
+                    ? System.Drawing.Color.FromArgb(71, 85, 105)
+                    : System.Drawing.Color.FromArgb(180, 190, 204);
+                check.FlatAppearance.BorderSize = 1;
+                return;
+            }
+
+            check.Font = EditorTheme.UiBold;
+            check.FlatAppearance.BorderSize = 1;
+
+            switch (mode)
+            {
+                case EditingMode.Terrain:
+                    check.BackColor = DarkModeEnabled ? System.Drawing.Color.FromArgb(180, 83, 9) : System.Drawing.Color.FromArgb(254, 243, 199);
+                    check.ForeColor = DarkModeEnabled ? System.Drawing.Color.White : System.Drawing.Color.FromArgb(146, 64, 14);
+                    check.FlatAppearance.BorderColor = System.Drawing.Color.FromArgb(217, 119, 6);
+                    break;
+                case EditingMode.Tiles:
+                    check.BackColor = DarkModeEnabled ? System.Drawing.Color.FromArgb(109, 40, 217) : System.Drawing.Color.FromArgb(243, 232, 255);
+                    check.ForeColor = DarkModeEnabled ? System.Drawing.Color.White : System.Drawing.Color.FromArgb(107, 33, 168);
+                    check.FlatAppearance.BorderColor = System.Drawing.Color.FromArgb(147, 51, 234);
+                    break;
+                case EditingMode.Route:
+                    check.BackColor = DarkModeEnabled ? System.Drawing.Color.FromArgb(3, 105, 161) : System.Drawing.Color.FromArgb(224, 242, 254);
+                    check.ForeColor = DarkModeEnabled ? System.Drawing.Color.White : System.Drawing.Color.FromArgb(3, 105, 161);
+                    check.FlatAppearance.BorderColor = System.Drawing.Color.FromArgb(2, 132, 199);
+                    break;
+                case EditingMode.Box:
+                    check.BackColor = DarkModeEnabled ? System.Drawing.Color.FromArgb(185, 28, 28) : System.Drawing.Color.FromArgb(254, 226, 226);
+                    check.ForeColor = DarkModeEnabled ? System.Drawing.Color.White : System.Drawing.Color.FromArgb(153, 27, 27);
+                    check.FlatAppearance.BorderColor = System.Drawing.Color.FromArgb(220, 38, 38);
+                    break;
+                case EditingMode.Move:
+                default:
+                    check.BackColor = DarkModeEnabled ? System.Drawing.Color.FromArgb(161, 98, 7) : System.Drawing.Color.FromArgb(254, 249, 195);
+                    check.ForeColor = DarkModeEnabled ? System.Drawing.Color.White : System.Drawing.Color.FromArgb(133, 77, 14);
+                    check.FlatAppearance.BorderColor = System.Drawing.Color.FromArgb(202, 138, 4);
+                    break;
+            }
         }
 
         /// <summary>

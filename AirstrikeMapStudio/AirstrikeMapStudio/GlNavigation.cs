@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
@@ -56,8 +56,8 @@ namespace AirstrikeStudio
 
             if (bounds.IsEmpty) return;
 
-            CenterX = (bounds.X + bounds.SizeX / 2) / 40;
-            CenterY = (bounds.Y + bounds.SizeY / 2) / 40;
+            CenterX = (bounds.X + bounds.SizeX / 2) / MapWorld.TileSize;
+            CenterY = (bounds.Y + bounds.SizeY / 2) / MapWorld.TileSize;
 
             // The orbit target uses Z=0. Enclose the bounds around that target.
             double z = Math.Max(Math.Abs(bounds.Z), Math.Abs(bounds.Z + bounds.SizeZ));
@@ -117,69 +117,110 @@ namespace AirstrikeStudio
             return true;
         }
 
+        private static readonly Pen MinimapFootprintPen = new Pen(Color.FromArgb(140, 102, 255, 204), 1f);
+        private Bitmap minimapTerrainCache;
+        private int minimapCacheWidth;
+        private int minimapCacheHeight;
+        private int minimapCacheVersion = -1;
+        private bool minimapDisposeWired;
+
+        private Bitmap GetOrBuildMinimapTerrain(int width, int height)
+        {
+            if (minimapTerrainCache != null
+                && minimapCacheWidth == width
+                && minimapCacheHeight == height
+                && minimapCacheVersion == terrainVersion)
+            {
+                return minimapTerrainCache;
+            }
+
+            minimapTerrainCache?.Dispose();
+            var bmp = new Bitmap(width, height, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
+            using (var g = Graphics.FromImage(bmp))
+            using (var cellBrush = new SolidBrush(Color.Black))
+            {
+                g.Clear(Color.FromArgb(20, 28, 36));
+                int stepX = Math.Max(1, map.Width / 64);
+                int stepY = Math.Max(1, map.Height / 256);
+                int waterStored = -1;
+                if (objectWaterZ.HasValue && terrainProvider.HeightMaximum > terrainProvider.HeightMinimum)
+                {
+                    waterStored = (int)Math.Round(
+                        (objectWaterZ.Value - terrainProvider.HeightMinimum)
+                        / (terrainProvider.HeightMaximum - terrainProvider.HeightMinimum) * 255.0);
+                }
+
+                for (int y = 0; y < map.Height; y += stepY)
+                {
+                    float py0 = height - (y + stepY) / (float)map.Height * height;
+                    float py1 = height - y / (float)map.Height * height;
+                    float cellH = Math.Max(1f, py1 - py0);
+
+                    for (int x = 0; x < map.Width; x += stepX)
+                    {
+                        uint cell = map.Cells[y * map.Width + x];
+                        int h = (int)(cell & 0xFF);
+                        uint tileSheet = (cell >> 8) & 0xFF;
+                        if (waterStored >= 0 && h < waterStored)
+                        {
+                            int depth = Math.Max(18, 55 - (waterStored - h) / 4);
+                            cellBrush.Color = Color.FromArgb(18, depth, depth + 35);
+                        }
+                        else if (tileSheet > 0)
+                        {
+                            int v = 55 + h * 45 / 255;
+                            cellBrush.Color = Color.FromArgb(v + 12, v + 8, v);
+                        }
+                        else
+                        {
+                            int v = 28 + h * 52 / 255;
+                            cellBrush.Color = Color.FromArgb(v, v + 8, v + 4);
+                        }
+
+                        float px0 = x / (float)map.Width * width;
+                        float px1 = (x + stepX) / (float)map.Width * width;
+                        g.FillRectangle(cellBrush, px0, py0, Math.Max(1f, px1 - px0), cellH);
+                    }
+                }
+            }
+
+            minimapTerrainCache = bmp;
+            minimapCacheWidth = width;
+            minimapCacheHeight = height;
+            minimapCacheVersion = terrainVersion;
+            if (!minimapDisposeWired)
+            {
+                minimapDisposeWired = true;
+                Disposed += (s, e) => { minimapTerrainCache?.Dispose(); minimapTerrainCache = null; };
+            }
+            return bmp;
+        }
+
         /// <summary>
-        /// Renders the minimap: terrain elevation/water shading, color-coded
+        /// Renders the minimap: cached terrain elevation/water backdrop, color-coded
         /// dots per object category (gold with white outline if selected),
         /// selected route path, and camera footprint + crosshair.
         /// </summary>
         public void DrawNavigation(Graphics graphics, Rectangle area)
         {
-            graphics.Clear(Color.FromArgb(20, 28, 36));
-            if (area.Width <= 0 || area.Height <= 0 || map.Width <= 0 || map.Height <= 0) return;
-
-            // 1. Coarse terrain height & water backdrop
-            int stepX = Math.Max(1, map.Width / 64);
-            int stepY = Math.Max(1, map.Height / 256);
-            int waterStored = -1;
-            if (objectWaterZ.HasValue && terrainProvider.HeightMaximum > terrainProvider.HeightMinimum)
+            if (area.Width <= 0 || area.Height <= 0 || map.Width <= 0 || map.Height <= 0)
             {
-                waterStored = (int)Math.Round(
-                    (objectWaterZ.Value - terrainProvider.HeightMinimum)
-                    / (terrainProvider.HeightMaximum - terrainProvider.HeightMinimum) * 255.0);
+                graphics.Clear(Color.FromArgb(20, 28, 36));
+                return;
             }
 
-            for (int y = 0; y < map.Height; y += stepY)
-            {
-                float py0 = area.Bottom - (y + stepY) / (float)map.Height * area.Height;
-                float py1 = area.Bottom - y / (float)map.Height * area.Height;
-                float cellH = Math.Max(1f, py1 - py0);
-
-                for (int x = 0; x < map.Width; x += stepX)
-                {
-                    int h = (int)(map.Cells[y * map.Width + x] & 0xFF);
-                    uint tileSheet = (map.Cells[y * map.Width + x] >> 8) & 0xFF;
-                    Color c;
-                    if (waterStored >= 0 && h < waterStored)
-                    {
-                        int depth = Math.Max(18, 55 - (waterStored - h) / 4);
-                        c = Color.FromArgb(18, depth, depth + 35);
-                    }
-                    else if (tileSheet > 0)
-                    {
-                        int v = 55 + h * 45 / 255;
-                        c = Color.FromArgb(v + 12, v + 8, v);
-                    }
-                    else
-                    {
-                        int v = 28 + h * 52 / 255;
-                        c = Color.FromArgb(v, v + 8, v + 4);
-                    }
-
-                    float px0 = area.Left + x / (float)map.Width * area.Width;
-                    float px1 = area.Left + (x + stepX) / (float)map.Width * area.Width;
-                    using (var b = new SolidBrush(c))
-                        graphics.FillRectangle(b, px0, py0, Math.Max(1f, px1 - px0), cellH);
-                }
-            }
-
+            // 1. Cached terrain height & water backdrop (zero per-repaint SolidBrush allocations)
+            var backdrop = GetOrBuildMinimapTerrain(area.Width, area.Height);
+            graphics.DrawImageUnscaled(backdrop, area.Left, area.Top);
             graphics.DrawRectangle(Pens.SlateGray, area);
 
-            var selected = new HashSet<int>(SelectedObjects);
+            var selArr = SelectedObjects;
+            var selected = selArr.Length > 0 ? new HashSet<int>(selArr) : null;
 
             // 2. Draw non-selected objects color-coded by category
             for (int i = 0; i < map.Objects.Count; i++)
             {
-                if (selected.Contains(i)) continue;
+                if (selected != null && selected.Contains(i)) continue;
                 var p = map.Objects[i];
                 float x = area.Left + p.X / (float)map.Width  * area.Width;
                 float y = area.Bottom - p.Y / (float)map.Height * area.Height;
@@ -188,40 +229,40 @@ namespace AirstrikeStudio
             }
 
             // 3. Draw selected objects and their routes on top
-            foreach (int i in selected)
+            if (selected != null)
             {
-                if (i < 0 || i >= map.Objects.Count) continue;
-                var p = map.Objects[i];
-                float sx = area.Left + p.X / (float)map.Width  * area.Width;
-                float sy = area.Bottom - p.Y / (float)map.Height * area.Height;
-
-                if (p.Route.Count > 0)
+                foreach (int i in selected)
                 {
-                    float prevX = sx, prevY = sy;
-                    foreach (var wp in p.Route)
-                    {
-                        float wx = area.Left + wp.X / (float)map.Width  * area.Width;
-                        float wy = area.Bottom - wp.Y / (float)map.Height * area.Height;
-                        graphics.DrawLine(Pens.MediumSpringGreen, prevX, prevY, wx, wy);
-                        graphics.FillRectangle(Brushes.MediumSpringGreen, wx - 1.5f, wy - 1.5f, 3, 3);
-                        prevX = wx;
-                        prevY = wy;
-                    }
-                }
+                    if (i < 0 || i >= map.Objects.Count) continue;
+                    var p = map.Objects[i];
+                    float sx = area.Left + p.X / (float)map.Width  * area.Width;
+                    float sy = area.Bottom - p.Y / (float)map.Height * area.Height;
 
-                graphics.FillRectangle(Brushes.Gold, sx - 3, sy - 3, 6, 6);
-                graphics.DrawRectangle(Pens.White, sx - 3, sy - 3, 6, 6);
+                    if (p.Route.Count > 0)
+                    {
+                        float prevX = sx, prevY = sy;
+                        foreach (var wp in p.Route)
+                        {
+                            float wx = area.Left + wp.X / (float)map.Width  * area.Width;
+                            float wy = area.Bottom - wp.Y / (float)map.Height * area.Height;
+                            graphics.DrawLine(Pens.MediumSpringGreen, prevX, prevY, wx, wy);
+                            graphics.FillRectangle(Brushes.MediumSpringGreen, wx - 1.5f, wy - 1.5f, 3, 3);
+                            prevX = wx;
+                            prevY = wy;
+                        }
+                    }
+
+                    graphics.FillRectangle(Brushes.Gold, sx - 3, sy - 3, 6, 6);
+                    graphics.DrawRectangle(Pens.White, sx - 3, sy - 3, 6, 6);
+                }
             }
 
             // 4. Camera footprint & center crosshair
             float cx = area.Left + (float)(CenterX / map.Width  * area.Width);
             float cy = area.Bottom - (float)(CenterY / map.Height * area.Height);
-            float halfSpanX = Math.Max(4f, (float)(Distance / 40.0 * 0.55 / map.Width * area.Width));
-            float halfSpanY = Math.Max(4f, (float)(Distance / 40.0 * 0.45 / map.Height * area.Height));
-            using (var footprintPen = new Pen(Color.FromArgb(140, 102, 255, 204), 1f))
-            {
-                graphics.DrawRectangle(footprintPen, cx - halfSpanX, cy - halfSpanY, halfSpanX * 2, halfSpanY * 2);
-            }
+            float halfSpanX = Math.Max(4f, (float)(Distance / MapWorld.TileSize * 0.55 / map.Width * area.Width));
+            float halfSpanY = Math.Max(4f, (float)(Distance / MapWorld.TileSize * 0.45 / map.Height * area.Height));
+            graphics.DrawRectangle(MinimapFootprintPen, cx - halfSpanX, cy - halfSpanY, halfSpanX * 2, halfSpanY * 2);
             graphics.DrawEllipse(Pens.Aquamarine, cx - 5, cy - 5, 10, 10);
             graphics.DrawLine(Pens.Aquamarine, cx - 9, cy, cx + 9, cy);
             graphics.DrawLine(Pens.Aquamarine, cx, cy - 9, cx, cy + 9);
@@ -322,6 +363,143 @@ namespace AirstrikeStudio
             page.Controls.Add(surface);
             page.Controls.Add(hint);
             tabs.TabPages.Add(page);
+        }
+    }
+
+    public sealed partial class GlTerrainControl
+    {
+        /// <summary>
+        /// When true, renders the 3D playable flight corridor, spawn-activation horizon,
+        /// despawn edge, and selected object's wake-up trigger line.
+        /// </summary>
+        public bool ShowEncounterOverlay;
+
+        private void DrawEncounterCorridor()
+        {
+            if (!ShowEncounterOverlay || map == null || CutsceneCameraOverride) return;
+
+            float mapMaxY = map.Height * MapWorld.TileSizeF;
+            float centerX = map.Width * MapWorld.TileSizeF * 0.5f;
+
+            // Engine constants (game_camera.h & level_runtime.cpp):
+            // Camera X clamps to center ± 62 (578..702 on a 32-tile map); player helicopter at Z=100
+            // can reach ~175 world units beyond camera X on each side (total corridor half-width = 237).
+            float leftRail = Math.Max(0f, centerX - 237f);
+            float rightRail = Math.Min(map.Width * MapWorld.TileSizeF, centerX + 237f);
+            float camMinX = Math.Max(0f, centerX - 62f);
+            float camMaxX = Math.Min(map.Width * MapWorld.TileSizeF, centerX + 62f);
+            const float flightZ = 100f;
+
+            glDisable(GL_TEXTURE_2D);
+            glDisable(GL_FOG);
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+
+            // 1. Playable flight corridor rails (cyan) + subtle camera-rail center guides
+            glLineWidth(2.0f);
+            glColor4f(0.18f, 0.85f, 1.0f, 0.72f);
+            glBegin(GL_LINES);
+            glVertex3f(leftRail, 0f, flightZ);
+            glVertex3f(leftRail, mapMaxY, flightZ);
+            glVertex3f(rightRail, 0f, flightZ);
+            glVertex3f(rightRail, mapMaxY, flightZ);
+            glEnd();
+
+            // Subtle 10-tile cross ticks along corridor rails + faint camera clamp rails
+            glLineWidth(1.0f);
+            glColor4f(0.18f, 0.85f, 1.0f, 0.24f);
+            glBegin(GL_LINES);
+            glVertex3f(camMinX, 0f, flightZ);
+            glVertex3f(camMinX, mapMaxY, flightZ);
+            glVertex3f(camMaxX, 0f, flightZ);
+            glVertex3f(camMaxX, mapMaxY, flightZ);
+            for (int tileY = 0; tileY <= map.Height; tileY += 10)
+            {
+                float wy = tileY * MapWorld.TileSizeF;
+                glVertex3f(leftRail, wy, flightZ);
+                glVertex3f(leftRail + 18f, wy, flightZ);
+                glVertex3f(rightRail - 18f, wy, flightZ);
+                glVertex3f(rightRail, wy, flightZ);
+            }
+            glEnd();
+
+            // 2. Live scroll window anchored to current editor CenterY (player Y ≈ focusY, mapPos = focusY - 200)
+            float focusY = (float)(CenterY * MapWorld.TileSize);
+            float mapPos = focusY - 200f;
+            float spawnHorizonY = mapPos + 1000f; // camera.field[22] = mapPos + 1000
+            float despawnEdgeY = mapPos - 64f;    // camera.field[21] = mapPos - 64
+            float viewMinY = Math.Max(0f, mapPos + 70f);
+            float viewMaxY = Math.Min(mapMaxY, mapPos + 470f);
+
+            // Translucent amber band showing approximate in-game visible camera window
+            if (viewMaxY > viewMinY)
+            {
+                glColor4f(1.0f, 0.85f, 0.25f, 0.10f);
+                glBegin(GL_QUADS);
+                glVertex3f(leftRail, viewMinY, flightZ - 1f);
+                glVertex3f(rightRail, viewMinY, flightZ - 1f);
+                glVertex3f(rightRail, viewMaxY, flightZ - 1f);
+                glVertex3f(leftRail, viewMaxY, flightZ - 1f);
+                glEnd();
+            }
+
+            // Green spawn-activation horizon (+1000 ahead of mapPos)
+            if (spawnHorizonY >= 0f && spawnHorizonY <= mapMaxY)
+            {
+                glLineWidth(2.6f);
+                glColor4f(0.22f, 0.96f, 0.42f, 0.90f);
+                glBegin(GL_LINES);
+                glVertex3f(leftRail - 40f, spawnHorizonY, flightZ);
+                glVertex3f(rightRail + 40f, spawnHorizonY, flightZ);
+                glEnd();
+            }
+
+            // Red behind-camera despawn edge (-64 behind mapPos)
+            if (despawnEdgeY >= 0f && despawnEdgeY <= mapMaxY)
+            {
+                glLineWidth(2.2f);
+                glColor4f(1.0f, 0.28f, 0.26f, 0.80f);
+                glBegin(GL_LINES);
+                glVertex3f(leftRail - 40f, despawnEdgeY, flightZ);
+                glVertex3f(rightRail + 40f, despawnEdgeY, flightZ);
+                glEnd();
+            }
+
+            // 3. Selected object's wake-up trigger line (where player helicopter is when this object activates)
+            if (SelectedIndex >= 0 && SelectedIndex < map.Objects.Count)
+            {
+                var p = map.Objects[SelectedIndex];
+                float objX = (float)MapWorld.SpawnX(p.X);
+                float objY = (float)MapWorld.SpawnY(p.Y);
+                float objZ = (float)ObjectZ(p, p.X, p.Y);
+                float wakePlayerY = objY - 800f; // mapPos = objY - 1000 => player (~mapPos + 200) is at objY - 800
+
+                if (wakePlayerY >= 0f && wakePlayerY <= mapMaxY)
+                {
+                    glLineWidth(2.4f);
+                    glColor4f(1.0f, 0.58f, 0.14f, 0.95f);
+                    glBegin(GL_LINES);
+                    for (float x = leftRail; x < rightRail; x += 28f)
+                    {
+                        float x2 = Math.Min(rightRail, x + 16f);
+                        glVertex3f(x, wakePlayerY, flightZ + 1f);
+                        glVertex3f(x2, wakePlayerY, flightZ + 1f);
+                    }
+                    glEnd();
+
+                    // Faint tether from selected object south to its player wake-up line
+                    glLineWidth(1.4f);
+                    glColor4f(1.0f, 0.58f, 0.14f, 0.45f);
+                    glBegin(GL_LINES);
+                    glVertex3f(objX, objY, objZ + 4f);
+                    glVertex3f(objX, wakePlayerY, flightZ + 1f);
+                    glEnd();
+                }
+            }
+
+            glLineWidth(1.0f);
+            glDisable(GL_BLEND);
+            glEnable(GL_TEXTURE_2D);
         }
     }
 }

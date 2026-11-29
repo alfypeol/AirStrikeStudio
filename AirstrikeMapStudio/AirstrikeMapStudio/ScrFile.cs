@@ -594,7 +594,7 @@ namespace AirstrikeStudio
         {
             var scr = new ScrFile();
             var labels = new Dictionary<string, int>(StringComparer.Ordinal);
-            var pending = new List< Tuple<int, string[], ushort, int> >();
+            var pending = new List<Tuple<int, string[], ushort, int>>();
             var entryTokens = new Dictionary<int, string>();
             string mode = "head";
 
@@ -607,52 +607,8 @@ namespace AirstrikeStudio
 
                 if (line.StartsWith(".", StringComparison.Ordinal))
                 {
-                    var parts = SplitAsmArgs(line);
-                    string d = parts[0];
-                    if (d == ".code") mode = "code";
-                    else if (d == ".slots") scr.Slots = int.Parse(parts[1], CultureInfo.InvariantCulture);
-                    else if (d == ".entry")
-                    {
-                        int eIdx = int.Parse(parts[1].Substring(1), CultureInfo.InvariantCulture);
-                        entryTokens[eIdx] = parts[2];
-                    }
-                    else if (d == ".cash")
-                    {
-                        byte kind = parts.Count > 2 ? byte.Parse(parts[2], CultureInfo.InvariantCulture) : (byte)0;
-                        scr.Cash.Add(Tuple.Create(kind, Unquote(parts[1])));
-                    }
-                    else if (d == ".def" || d == ".func")
-                    {
-                        string symName = parts[1].StartsWith("\"", StringComparison.Ordinal) ? Unquote(parts[1]) : parts[1];
-                        (d == ".def" ? scr.Defs : scr.Funcs).Add(symName);
-                    }
-                    else if (d == ".var")
-                    {
-                        ushort slot = ushort.Parse(parts[2], CultureInfo.InvariantCulture);
-                        if (parts[1] == "float")
-                            scr.Data.Add(Tuple.Create((ushort)2, slot, ParseFloatToken(parts[3], lineNo)));
-                        else if (parts[1] == "vec")
-                            scr.Data.Add(Tuple.Create((ushort)3, slot, slot + 1));
-                        else
-                            throw new InvalidDataException("Line " + lineNo + ": unknown .var kind " + parts[1]);
-                    }
-                    else if (d == ".data")
-                    {
-                        ushort ty = ushort.Parse(parts[1], CultureInfo.InvariantCulture);
-                        ushort sl = ushort.Parse(parts[2], CultureInfo.InvariantCulture);
-                        int val = parts[3].StartsWith("0x", StringComparison.OrdinalIgnoreCase)
-                            ? unchecked((int)Convert.ToUInt32(parts[3].Substring(2), 16))
-                            : int.Parse(parts[3], CultureInfo.InvariantCulture);
-                        scr.Data.Add(Tuple.Create(ty, sl, val));
-                    }
-                    else if (d == ".string")
-                    {
-                        scr.Strings.Add(Unquote(parts[1]));
-                    }
-                    else
-                    {
-                        throw new InvalidDataException("Line " + lineNo + ": unknown directive " + d);
-                    }
+                    if (ParseAsmDirective(scr, line, lineNo, entryTokens))
+                        mode = "code";
                     continue;
                 }
 
@@ -668,31 +624,118 @@ namespace AirstrikeStudio
                 if (mode != "code")
                     throw new InvalidDataException("Line " + lineNo + ": instruction before .code");
 
-                int sp = line.IndexOf(' ');
-                string head = sp < 0 ? line : line.Substring(0, sp);
-                string rest = sp < 0 ? "" : line.Substring(sp + 1);
-                int dot = head.IndexOf('.');
-                string nm = dot < 0 ? head : head.Substring(0, dot);
-                string hx = dot < 0 ? "" : head.Substring(dot + 1);
-
-                int low;
-                if (!NameToOp.TryGetValue(nm, out low))
-                {
-                    if (nm.StartsWith("OP_", StringComparison.OrdinalIgnoreCase))
-                        low = Convert.ToInt32(nm.Substring(3), 16);
-                    else
-                        throw new InvalidDataException("Line " + lineNo + ": unknown opcode " + nm);
-                }
-                int hi = hx.Length > 0 ? Convert.ToInt32(hx, 16) : 0;
-                var argList = new List<string>(rest.Split(',').Select(x => x.Trim()).Where(x => x.Length > 0));
-                while (argList.Count < 3) argList.Add("0");
-                if (argList.Count > 3)
-                    throw new InvalidDataException("Line " + lineNo + ": expected at most 3 operands, got " + argList.Count);
-                string[] args = argList.ToArray();
-
-                pending.Add(Tuple.Create(pending.Count, args, (ushort)(low | hi), lineNo));
+                pending.Add(ParseAsmInstructionLine(line, lineNo, pending.Count));
             }
 
+            ResolveAsmEntries(scr, entryTokens, labels);
+            ResolveAsmInstructions(scr, pending, labels);
+            return scr;
+        }
+
+        private static bool ParseAsmDirective(
+            ScrFile scr, string line, int lineNo, Dictionary<int, string> entryTokens)
+        {
+            var parts = SplitAsmArgs(line);
+            string d = parts[0];
+            if (d == ".code") return true;
+
+            if (d == ".slots")
+            {
+                scr.Slots = int.Parse(parts[1], CultureInfo.InvariantCulture);
+            }
+            else if (d == ".entry")
+            {
+                int eIdx = int.Parse(parts[1].Substring(1), CultureInfo.InvariantCulture);
+                entryTokens[eIdx] = parts[2];
+            }
+            else if (d == ".cash")
+            {
+                byte kind = parts.Count > 2 ? byte.Parse(parts[2], CultureInfo.InvariantCulture) : (byte)0;
+                scr.Cash.Add(Tuple.Create(kind, Unquote(parts[1])));
+            }
+            else if (d == ".def" || d == ".func")
+            {
+                string symName = parts[1].StartsWith("\"", StringComparison.Ordinal) ? Unquote(parts[1]) : parts[1];
+                (d == ".def" ? scr.Defs : scr.Funcs).Add(symName);
+            }
+            else if (d == ".var")
+            {
+                ushort slot = ushort.Parse(parts[2], CultureInfo.InvariantCulture);
+                if (parts[1] == "float")
+                    scr.Data.Add(Tuple.Create((ushort)2, slot, ParseFloatToken(parts[3], lineNo)));
+                else if (parts[1] == "vec")
+                    scr.Data.Add(Tuple.Create((ushort)3, slot, slot + 1));
+                else
+                    throw new InvalidDataException("Line " + lineNo + ": unknown .var kind " + parts[1]);
+            }
+            else if (d == ".data")
+            {
+                ushort ty = ushort.Parse(parts[1], CultureInfo.InvariantCulture);
+                ushort sl = ushort.Parse(parts[2], CultureInfo.InvariantCulture);
+                int val = parts[3].StartsWith("0x", StringComparison.OrdinalIgnoreCase)
+                    ? unchecked((int)Convert.ToUInt32(parts[3].Substring(2), 16))
+                    : int.Parse(parts[3], CultureInfo.InvariantCulture);
+                scr.Data.Add(Tuple.Create(ty, sl, val));
+            }
+            else if (d == ".string")
+            {
+                scr.Strings.Add(Unquote(parts[1]));
+            }
+            else
+            {
+                throw new InvalidDataException("Line " + lineNo + ": unknown directive " + d);
+            }
+
+            return false;
+        }
+
+        private static Tuple<int, string[], ushort, int> ParseAsmInstructionLine(string line, int lineNo, int index)
+        {
+            int sp = line.IndexOf(' ');
+            string head = sp < 0 ? line : line.Substring(0, sp);
+            string rest = sp < 0 ? "" : line.Substring(sp + 1);
+            int dot = head.IndexOf('.');
+            string nm = dot < 0 ? head : head.Substring(0, dot);
+            string hx = dot < 0 ? "" : head.Substring(dot + 1);
+
+            if (!NameToOp.TryGetValue(nm, out int low))
+            {
+                if (nm.StartsWith("OP_", StringComparison.OrdinalIgnoreCase))
+                    low = Convert.ToInt32(nm.Substring(3), 16);
+                else
+                    throw new InvalidDataException("Line " + lineNo + ": unknown opcode " + nm);
+            }
+
+            int hi = hx.Length > 0 ? Convert.ToInt32(hx, 16) : 0;
+            var argList = new List<string>(rest.Split(',').Select(x => x.Trim()).Where(x => x.Length > 0));
+            while (argList.Count < 3) argList.Add("0");
+            if (argList.Count > 3)
+                throw new InvalidDataException("Line " + lineNo + ": expected at most 3 operands, got " + argList.Count);
+
+            return Tuple.Create(index, argList.ToArray(), (ushort)(low | hi), lineNo);
+        }
+
+        private static void ResolveAsmEntries(
+            ScrFile scr, Dictionary<int, string> entryTokens, Dictionary<string, int> labels)
+        {
+            for (int k = 0; k < 5; k++)
+            {
+                if (!entryTokens.TryGetValue(k, out string tok) || tok == "none")
+                    scr.Entries[k] = -1;
+                else if (tok.StartsWith("#", StringComparison.Ordinal))
+                    scr.Entries[k] = int.Parse(tok.Substring(1), CultureInfo.InvariantCulture);
+                else if (labels.TryGetValue(tok, out int target))
+                    scr.Entries[k] = target;
+                else
+                    throw new InvalidDataException("Undefined entry label: " + tok);
+            }
+        }
+
+        private static void ResolveAsmInstructions(
+            ScrFile scr,
+            List<Tuple<int, string[], ushort, int>> pending,
+            Dictionary<string, int> labels)
+        {
             var strOffs = new int[scr.Strings.Count];
             int sOff = 0;
             for (int k = 0; k < scr.Strings.Count; k++)
@@ -709,34 +752,6 @@ namespace AirstrikeStudio
             for (int k = 0; k < scr.Funcs.Count; k++)
                 if (!funcMap.ContainsKey(scr.Funcs[k])) funcMap[scr.Funcs[k]] = -(k + 1);
 
-            for (int k = 0; k < 5; k++)
-            {
-                if (!entryTokens.TryGetValue(k, out string tok) || tok == "none") scr.Entries[k] = -1;
-                else if (tok.StartsWith("#", StringComparison.Ordinal)) scr.Entries[k] = int.Parse(tok.Substring(1), CultureInfo.InvariantCulture);
-                else if (labels.TryGetValue(tok, out int target)) scr.Entries[k] = target;
-                else throw new InvalidDataException("Undefined entry label: " + tok);
-            }
-
-            int ParseSlot(string tok, int lineNo)
-            {
-                if (tok.StartsWith("$", StringComparison.Ordinal))
-                {
-                    string name = tok.Substring(1);
-                    if (!defMap.TryGetValue(name, out int g))
-                        throw new InvalidDataException("Line " + lineNo + ": unknown global " + tok);
-                    return g;
-                }
-                if (tok.StartsWith("r", StringComparison.Ordinal) && int.TryParse(tok.Substring(1), out int r) && r >= 0)
-                    return r;
-                if (tok.StartsWith("v", StringComparison.Ordinal) && int.TryParse(tok.Substring(1), out int v) && v >= 0)
-                    return v;
-                if (tok.StartsWith("#", StringComparison.Ordinal))
-                    return int.Parse(tok.Substring(1), CultureInfo.InvariantCulture);
-                if (int.TryParse(tok, NumberStyles.Integer, CultureInfo.InvariantCulture, out int plain))
-                    return plain;
-                throw new InvalidDataException("Line " + lineNo + ": bad slot operand " + tok);
-            }
-
             foreach (var item in pending)
             {
                 int i = item.Item1;
@@ -750,65 +765,87 @@ namespace AirstrikeStudio
 
                 for (int pos = 0; pos < 3; pos++)
                 {
-                    string kind = kinds[pos];
-                    string tok = toks[pos];
-                    bool isFloat = (pos == 0 && (hi & 0x0100) != 0) || (pos == 1 && (hi & 0x1000) != 0);
-
-                    if (kind == "val" && tok.StartsWith("s", StringComparison.Ordinal) && int.TryParse(tok.Substring(1), out int sIdx))
-                    {
-                        if (op != 0x1011 || pos != 1)
-                            throw new InvalidDataException("Line " + lineNo + ": string ref only valid as b of MOV.1000");
-                        if (sIdx < 0 || sIdx >= strOffs.Length)
-                            throw new InvalidDataException("Line " + lineNo + ": string index out of range: " + tok);
-                        vals[pos] = strOffs[sIdx];
-                    }
-                    else if (kind == "val" && isFloat)
-                    {
-                        vals[pos] = ParseFloatToken(tok, lineNo);
-                    }
-                    else if (kind == "val" || kind == "slot")
-                    {
-                        vals[pos] = ParseSlot(tok, lineNo);
-                    }
-                    else if (kind == "rel")
-                    {
-                        if (tok.StartsWith("#", StringComparison.Ordinal))
-                            vals[pos] = int.Parse(tok.Substring(1), CultureInfo.InvariantCulture);
-                        else if (labels.TryGetValue(tok, out int target))
-                            vals[pos] = target - i;
-                        else
-                            throw new InvalidDataException("Line " + lineNo + ": undefined label " + tok);
-                    }
-                    else if (kind == "call")
-                    {
-                        if (tok.StartsWith("@", StringComparison.Ordinal))
-                        {
-                            string fn = tok.Substring(1);
-                            if (!funcMap.TryGetValue(fn, out int fIdx))
-                                throw new InvalidDataException("Line " + lineNo + ": unknown function " + tok);
-                            vals[pos] = fIdx;
-                        }
-                        else if (funcMap.TryGetValue(tok, out int fIdx))
-                        {
-                            vals[pos] = fIdx;
-                        }
-                        else if (tok.StartsWith("#", StringComparison.Ordinal))
-                            vals[pos] = int.Parse(tok.Substring(1), CultureInfo.InvariantCulture);
-                        else if (labels.TryGetValue(tok, out int target))
-                            vals[pos] = target;
-                        else
-                            throw new InvalidDataException("Line " + lineNo + ": undefined call target " + tok);
-                    }
-                    else
-                    {
-                        vals[pos] = int.Parse(tok, NumberStyles.Integer, CultureInfo.InvariantCulture);
-                    }
+                    vals[pos] = ParseAsmOperand(
+                        kinds[pos], toks[pos], op, hi, i, pos, lineNo, strOffs, defMap, funcMap, labels);
                 }
 
                 scr.Code.Add(Tuple.Create(op, vals[0], vals[1], vals[2]));
             }
+        }
 
-            return scr;
+        private static int ParseAsmSlot(string tok, int lineNo, Dictionary<string, int> defMap)
+        {
+            if (tok.StartsWith("$", StringComparison.Ordinal))
+            {
+                string name = tok.Substring(1);
+                if (!defMap.TryGetValue(name, out int g))
+                    throw new InvalidDataException("Line " + lineNo + ": unknown global " + tok);
+                return g;
+            }
+            if (tok.StartsWith("r", StringComparison.Ordinal) && int.TryParse(tok.Substring(1), out int r) && r >= 0)
+                return r;
+            if (tok.StartsWith("v", StringComparison.Ordinal) && int.TryParse(tok.Substring(1), out int v) && v >= 0)
+                return v;
+            if (tok.StartsWith("#", StringComparison.Ordinal))
+                return int.Parse(tok.Substring(1), CultureInfo.InvariantCulture);
+            if (int.TryParse(tok, NumberStyles.Integer, CultureInfo.InvariantCulture, out int plain))
+                return plain;
+            throw new InvalidDataException("Line " + lineNo + ": bad slot operand " + tok);
+        }
+
+        private static int ParseAsmOperand(
+            string kind,
+            string tok,
+            ushort op,
+            int hi,
+            int instrIndex,
+            int pos,
+            int lineNo,
+            int[] strOffs,
+            Dictionary<string, int> defMap,
+            Dictionary<string, int> funcMap,
+            Dictionary<string, int> labels)
+        {
+            bool isFloat = (pos == 0 && (hi & 0x0100) != 0) || (pos == 1 && (hi & 0x1000) != 0);
+
+            if (kind == "val" && tok.StartsWith("s", StringComparison.Ordinal) && int.TryParse(tok.Substring(1), out int sIdx))
+            {
+                if (op != 0x1011 || pos != 1)
+                    throw new InvalidDataException("Line " + lineNo + ": string ref only valid as b of MOV.1000");
+                if (sIdx < 0 || sIdx >= strOffs.Length)
+                    throw new InvalidDataException("Line " + lineNo + ": string index out of range: " + tok);
+                return strOffs[sIdx];
+            }
+            if (kind == "val" && isFloat)
+                return ParseFloatToken(tok, lineNo);
+            if (kind == "val" || kind == "slot")
+                return ParseAsmSlot(tok, lineNo, defMap);
+            if (kind == "rel")
+            {
+                if (tok.StartsWith("#", StringComparison.Ordinal))
+                    return int.Parse(tok.Substring(1), CultureInfo.InvariantCulture);
+                if (labels.TryGetValue(tok, out int target))
+                    return target - instrIndex;
+                throw new InvalidDataException("Line " + lineNo + ": undefined label " + tok);
+            }
+            if (kind == "call")
+            {
+                if (tok.StartsWith("@", StringComparison.Ordinal))
+                {
+                    string fn = tok.Substring(1);
+                    if (!funcMap.TryGetValue(fn, out int fIdx))
+                        throw new InvalidDataException("Line " + lineNo + ": unknown function " + tok);
+                    return fIdx;
+                }
+                if (funcMap.TryGetValue(tok, out int directIdx))
+                    return directIdx;
+                if (tok.StartsWith("#", StringComparison.Ordinal))
+                    return int.Parse(tok.Substring(1), CultureInfo.InvariantCulture);
+                if (labels.TryGetValue(tok, out int target))
+                    return target;
+                throw new InvalidDataException("Line " + lineNo + ": undefined call target " + tok);
+            }
+            return int.Parse(tok, NumberStyles.Integer, CultureInfo.InvariantCulture);
         }
 
         // ═════════════════════════════════════════════════════════════════
@@ -937,34 +974,115 @@ namespace AirstrikeStudio
             }
         }
 
-        public string DecompileToSource()
+        public string DecompileToSource() => new ScrDecompiler(this).Decompile();
+
+        private sealed class ScrDecompiler
         {
-            int n = Code.Count;
-            var off2idx = new Dictionary<int, int>();
-            int off = 0;
-            for (int k = 0; k < Strings.Count; k++)
+            private readonly ScrFile scr;
+            private readonly Dictionary<int, int> off2idx = new Dictionary<int, int>();
+            private readonly int firstZero = -1;
+            private int nextCallId;
+
+            public ScrDecompiler(ScrFile scr)
             {
-                if (!off2idx.ContainsKey(off)) off2idx[off] = k;
-                off += Latin1.GetByteCount(Strings[k]) + 1;
+                this.scr = scr;
+                int off = 0;
+                for (int k = 0; k < scr.Strings.Count; k++)
+                {
+                    if (!off2idx.ContainsKey(off)) off2idx[off] = k;
+                    off += Latin1.GetByteCount(scr.Strings[k]) + 1;
+                }
+
+                for (int i = 0; i < scr.Code.Count; i++)
+                {
+                    if (scr.Code[i].Item1 == 0x1011 && scr.Code[i].Item3 == 0)
+                    {
+                        firstZero = i;
+                        break;
+                    }
+                }
             }
 
-            int firstZero = -1;
-            for (int i = 0; i < n; i++)
+            public string Decompile()
             {
-                if (Code[i].Item1 == 0x1011 && Code[i].Item3 == 0) { firstZero = i; break; }
+                var lines = EmitHeader();
+                EmitRoutines(lines);
+                return string.Join("\r\n", lines);
             }
 
-            int nextCallId = 0;
-
-            int? StringAt(int i)
+            private List<string> EmitHeader()
             {
-                var ins = Code[i];
+                var lines = new List<string>
+                {
+                    "// AS3D script source (decompiled by AirstrikeMapStudio / ScriptStudio)",
+                    "slots " + scr.Slots + ";",
+                };
+                for (int k = 0; k < 5; k++)
+                    if (scr.Entries[k] >= 0)
+                        lines.Add("entry " + RoleNames[k] + " = r" + scr.Entries[k] + ";");
+                if (scr.Cash.Count > 0)
+                    lines.Add("cash " + string.Join(", ", scr.Cash.Select(c => Quote(c.Item2) + (c.Item1 != 0 ? " " + c.Item1 : ""))) + ";");
+                if (scr.Defs.Count > 0)
+                    lines.Add("globals " + string.Join(", ", scr.Defs) + ";");
+                if (scr.Funcs.Count > 0)
+                    lines.Add("functions " + string.Join(", ", scr.Funcs) + ";");
+                foreach (var d in scr.Data)
+                {
+                    if (d.Item1 == 2)
+                        lines.Add("var float v" + d.Item2 + " = " + FormatFloatSrc(d.Item3) + ";");
+                    else if (d.Item1 == 3 && d.Item3 == d.Item2 + 1)
+                        lines.Add("var vec v" + d.Item2 + ";");
+                    else
+                        lines.Add(string.Format(CultureInfo.InvariantCulture, "data {0} {1} 0x{2:x8};", d.Item1, d.Item2, (uint)d.Item3));
+                }
+                lines.Add("");
+                return lines;
+            }
+
+            private void EmitRoutines(List<string> lines)
+            {
+                int n = scr.Code.Count;
+                var starts = new List<int> { 0 };
+                for (int i = 0; i < n; i++)
+                    if ((scr.Code[i].Item1 & 0xFF) == 0 && i + 1 < n)
+                        starts.Add(i + 1);
+                var ends = new List<int>(starts.Skip(1)) { n };
+
+                var roleMap = new Dictionary<int, string>();
+                for (int k = 0; k < 5; k++)
+                    if (scr.Entries[k] >= 0 && !roleMap.ContainsKey(scr.Entries[k]))
+                        roleMap[scr.Entries[k]] = RoleNames[k];
+
+                for (int idx = 0; idx < starts.Count; idx++)
+                {
+                    int s = starts[idx], e = ends[idx];
+                    if (s == e) continue;
+                    roleMap.TryGetValue(s, out string role);
+                    lines.Add("routine r" + s + (role != null ? " /* " + role + " */" : "") + " {");
+                    try
+                    {
+                        var body = ParseBlock(s, e);
+                        PrintBlock(body, 1, lines);
+                    }
+                    catch (Exception ex)
+                    {
+                        lines.Add("    // [Hand-patched / unstructured routine: " + ex.Message + "]");
+                        lines.Add("    // Switch to the Assembly (.asm) tab to view or edit instructions.");
+                    }
+                    lines.Add("}");
+                    lines.Add("");
+                }
+            }
+
+            private int? StringAt(int i)
+            {
+                var ins = scr.Code[i];
                 if (ins.Item1 == 0x1011 && off2idx.TryGetValue(ins.Item3, out int idx) && (ins.Item3 != 0 || i == firstZero))
                     return idx;
                 return null;
             }
 
-            void Consume(DecState st, Expr e)
+            private static void Consume(DecState st, Expr e)
             {
                 if (e == null) return;
                 if (e.Kind == "call")
@@ -972,17 +1090,24 @@ namespace AirstrikeStudio
                     st.Pending.Remove(e.IntVal);
                     foreach (var a in e.Args) Consume(st, a);
                 }
-                else if (e.Kind == "bin") { Consume(st, e.Left); Consume(st, e.Right); }
-                else if (e.Kind == "un" || e.Kind == "field") Consume(st, e.Left);
+                else if (e.Kind == "bin")
+                {
+                    Consume(st, e.Left);
+                    Consume(st, e.Right);
+                }
+                else if (e.Kind == "un" || e.Kind == "field")
+                {
+                    Consume(st, e.Left);
+                }
             }
 
-            Expr Opnd(DecState st, int hi, string which, int v)
+            private Expr Opnd(DecState st, int hi, string which, int v)
             {
                 bool floatFlag = (hi & (which == "a" ? 0x0100 : 0x1000)) != 0;
                 if (floatFlag) return new Expr { Kind = "f", IntVal = v };
                 if (v < 0)
                 {
-                    string g = (-v <= Defs.Count) ? Defs[-v - 1] : ("#" + v);
+                    string g = (-v <= scr.Defs.Count) ? scr.Defs[-v - 1] : ("#" + v);
                     return new Expr { Kind = "glob", StrVal = g };
                 }
                 if (v >= 16) return new Expr { Kind = "var", IntVal = v };
@@ -993,13 +1118,13 @@ namespace AirstrikeStudio
                 return c;
             }
 
-            void Dest(DecState st, int d, Expr expr, List<Stmt> outStmts)
+            private void Dest(DecState st, int d, Expr expr, List<Stmt> outStmts)
             {
                 if (d == 0 && st.Pushf != null) st.PushfOver = true;
                 if (d < 0 || d >= 16)
                 {
                     Expr tgt = d < 0
-                        ? new Expr { Kind = "glob", StrVal = (-d <= Defs.Count) ? Defs[-d - 1] : ("#" + d) }
+                        ? new Expr { Kind = "glob", StrVal = (-d <= scr.Defs.Count) ? scr.Defs[-d - 1] : ("#" + d) }
                         : new Expr { Kind = "var", IntVal = d };
                     Consume(st, expr);
                     outStmts.Add(new Stmt { Kind = "assign", Lhs = tgt, Rhs = expr });
@@ -1012,9 +1137,9 @@ namespace AirstrikeStudio
                 }
             }
 
-            void Step(DecState st, int i, List<Stmt> outStmts)
+            private void Step(DecState st, int i, List<Stmt> outStmts)
             {
-                var ins = Code[i];
+                var ins = scr.Code[i];
                 int low = ins.Item1 & 0xFF;
                 int hi = ins.Item1 & 0xFF00;
                 int a = ins.Item2, b = ins.Item3, c = ins.Item4;
@@ -1022,7 +1147,7 @@ namespace AirstrikeStudio
                 if (low == 0x13) // ENTER
                 {
                     if (!st.Saved.TryGetValue(a, out var stack))
-                        st.Saved[a] = stack = new Stack< Tuple<Expr, bool> >();
+                        st.Saved[a] = stack = new Stack<Tuple<Expr, bool>>();
                     stack.Push(Tuple.Create(st.Regs[a], st.Fresh.Contains(a)));
                     st.Fresh.Remove(a);
                     return;
@@ -1038,21 +1163,7 @@ namespace AirstrikeStudio
                 }
                 if (low == 0x1E) // PUSHF
                 {
-                    st.Pushed = true;
-                    int? nxt = (i + 1 < n) ? (int?)(Code[i + 1].Item1 & 0xFF) : null;
-                    if ((hi & 0x0100) == 0 && nxt != 0x1D)
-                    {
-                        var v = Opnd(st, hi, "a", a);
-                        Consume(st, v);
-                        outStmts.Add(new Stmt { Kind = "pushf", Lhs = v });
-                        st.Regs[0] = null;
-                        st.Fresh.Clear();
-                        return;
-                    }
-                    st.Regs[0] = (hi & 0x0100) != 0 ? new Expr { Kind = "f", IntVal = a } : Opnd(st, hi, "a", a);
-                    st.Fresh.Add(0);
-                    st.Pushf = (hi & 0x0100) != 0 ? st.Regs[0] : null;
-                    st.PushfOver = false;
+                    StepPushf(st, i, hi, a, outStmts);
                     return;
                 }
                 if (low == 0x12) // LOAD
@@ -1064,49 +1175,12 @@ namespace AirstrikeStudio
                 }
                 if (low == 0x11) // MOV
                 {
-                    int? sIdx = StringAt(i);
-                    if ((hi & 0x8000) != 0)
-                    {
-                        var lv = st.Regs[a];
-                        var rhs = Opnd(st, hi, "b", b);
-                        if (lv == null || lv.Kind != "field")
-                            throw new InvalidOperationException("Store through non-reference at instruction " + i);
-                        Consume(st, lv);
-                        outStmts.Add(new Stmt { Kind = "assign", Lhs = lv, Rhs = rhs });
-                        st.Fresh.Clear();
-                        return;
-                    }
-                    var src = sIdx.HasValue
-                        ? new Expr { Kind = "s", StrVal = Strings[sIdx.Value] }
-                        : Opnd(st, hi, "b", b);
-                    Dest(st, a, src, outStmts);
+                    StepMov(st, i, hi, a, b, outStmts);
                     return;
                 }
                 if (CmpOps.TryGetValue(low, out string cmpOp))
                 {
-                    var A = Opnd(st, hi, "a", a);
-                    var B = Opnd(st, hi, "b", b);
-                    if ((hi & 0x8000) != 0)
-                    {
-                        var lv = st.Regs[a];
-                        if (lv == null || lv.Kind != "field")
-                            throw new InvalidOperationException("Compound store through non-reference at instruction " + i);
-                        Consume(st, lv);
-                        outStmts.Add(new Stmt { Kind = "opassign", Op = cmpOp, Lhs = lv, Rhs = B });
-                        st.Fresh.Clear();
-                        return;
-                    }
-                    if ((low == 0x01 || low == 0x02 || low == 0x03 || low == 0x04)
-                        && c == a && (hi & 0x0100) == 0 && (c >= 16 || c < 0))
-                    {
-                        Expr tgt = c >= 16
-                            ? new Expr { Kind = "var", IntVal = c }
-                            : new Expr { Kind = "glob", StrVal = (-c <= Defs.Count) ? Defs[-c - 1] : ("#" + c) };
-                        outStmts.Add(new Stmt { Kind = "opassign", Op = cmpOp, Lhs = tgt, Rhs = B });
-                        st.Fresh.Clear();
-                        return;
-                    }
-                    Dest(st, c, new Expr { Kind = "bin", StrVal = cmpOp, Left = A, Right = B }, outStmts);
+                    StepBinaryOp(st, i, low, hi, a, b, c, cmpOp, outStmts);
                     return;
                 }
                 if (low == 0x0F || low == 0x10) // NOT / NEG
@@ -1117,52 +1191,131 @@ namespace AirstrikeStudio
                 }
                 if (low == 0x1C || low == 0x1D) // CALL / CALLP
                 {
-                    bool isBuiltin = a < 0 && -a <= Funcs.Count;
-                    string tgtName = isBuiltin ? Funcs[-a - 1] : ("r" + a);
-                    int m = 0;
-                    while (st.Fresh.Contains(m)) m++;
-                    bool pushed = st.Pushed;
-                    st.Pushed = false;
-                    if (low == 0x1D && !pushed && m == 1 && st.Regs[0] != null && st.Regs[0].Kind == "call"
-                        && (!isBuiltin || tgtName == "sleep"))
-                    {
-                        m = 0;
-                    }
-                    var args = new List<Expr>();
-                    for (int k = 0; k < m; k++)
-                    {
-                        var v = st.Regs[k];
-                        args.Add(v ?? new Expr { Kind = "param", IntVal = k });
-                        if (v != null) Consume(st, v);
-                    }
-                    int cid = ++nextCallId;
-                    bool isp = low == 0x1D;
-                    var pf = st.Pushf;
-                    bool over = st.PushfOver;
-                    st.Pushf = null;
-                    st.PushfOver = false;
+                    StepCall(st, low, a, b, outStmts);
+                    return;
+                }
+                throw new InvalidOperationException("Unsupported opcode at instruction " + i);
+            }
 
-                    var callExpr = new Expr
-                    {
-                        Kind = "call",
-                        IntVal = cid,
-                        StrVal = tgtName,
-                        Args = args,
-                        IsLatent = isp,
-                        LatentDur = (isp && pf != null && pf.Kind == "f" && over) ? pf : null,
-                    };
+            private void StepPushf(DecState st, int i, int hi, int a, List<Stmt> outStmts)
+            {
+                st.Pushed = true;
+                int? nxt = (i + 1 < scr.Code.Count) ? (int?)(scr.Code[i + 1].Item1 & 0xFF) : null;
+                if ((hi & 0x0100) == 0 && nxt != 0x1D)
+                {
+                    var v = Opnd(st, hi, "a", a);
+                    Consume(st, v);
+                    outStmts.Add(new Stmt { Kind = "pushf", Lhs = v });
+                    st.Regs[0] = null;
+                    st.Fresh.Clear();
+                    return;
+                }
+                st.Regs[0] = (hi & 0x0100) != 0 ? new Expr { Kind = "f", IntVal = a } : Opnd(st, hi, "a", a);
+                st.Fresh.Add(0);
+                st.Pushf = (hi & 0x0100) != 0 ? st.Regs[0] : null;
+                st.PushfOver = false;
+            }
+
+            private void StepMov(DecState st, int i, int hi, int a, int b, List<Stmt> outStmts)
+            {
+                int? sIdx = StringAt(i);
+                if ((hi & 0x8000) != 0)
+                {
+                    var lv = st.Regs[a];
+                    var rhs = Opnd(st, hi, "b", b);
+                    if (lv == null || lv.Kind != "field")
+                        throw new InvalidOperationException("Store through non-reference at instruction " + i);
+                    Consume(st, lv);
+                    outStmts.Add(new Stmt { Kind = "assign", Lhs = lv, Rhs = rhs });
+                    st.Fresh.Clear();
+                    return;
+                }
+                var src = sIdx.HasValue
+                    ? new Expr { Kind = "s", StrVal = scr.Strings[sIdx.Value] }
+                    : Opnd(st, hi, "b", b);
+                Dest(st, a, src, outStmts);
+            }
+
+            private void StepBinaryOp(
+                DecState st, int i, int low, int hi, int a, int b, int c, string cmpOp, List<Stmt> outStmts)
+            {
+                var A = Opnd(st, hi, "a", a);
+                var B = Opnd(st, hi, "b", b);
+                if ((hi & 0x8000) != 0)
+                {
+                    var lv = st.Regs[a];
+                    if (lv == null || lv.Kind != "field")
+                        throw new InvalidOperationException("Compound store through non-reference at instruction " + i);
+                    Consume(st, lv);
+                    outStmts.Add(new Stmt { Kind = "opassign", Op = cmpOp, Lhs = lv, Rhs = B });
+                    st.Fresh.Clear();
+                    return;
+                }
+                if ((low == 0x01 || low == 0x02 || low == 0x03 || low == 0x04)
+                    && c == a && (hi & 0x0100) == 0 && (c >= 16 || c < 0))
+                {
+                    Expr tgt = c >= 16
+                        ? new Expr { Kind = "var", IntVal = c }
+                        : new Expr { Kind = "glob", StrVal = (-c <= scr.Defs.Count) ? scr.Defs[-c - 1] : ("#" + c) };
+                    outStmts.Add(new Stmt { Kind = "opassign", Op = cmpOp, Lhs = tgt, Rhs = B });
+                    st.Fresh.Clear();
+                    return;
+                }
+                Dest(st, c, new Expr { Kind = "bin", StrVal = cmpOp, Left = A, Right = B }, outStmts);
+            }
+
+            private void StepCall(DecState st, int low, int a, int b, List<Stmt> outStmts)
+            {
+                bool isBuiltin = a < 0 && -a <= scr.Funcs.Count;
+                string tgtName = isBuiltin ? scr.Funcs[-a - 1] : ("r" + a);
+                int m = 0;
+                while (st.Fresh.Contains(m)) m++;
+                bool pushed = st.Pushed;
+                st.Pushed = false;
+                if (low == 0x1D && !pushed && m == 1 && st.Regs[0] != null && st.Regs[0].Kind == "call"
+                    && (!isBuiltin || tgtName == "sleep"))
+                {
+                    m = 0;
+                }
+                var args = new List<Expr>();
+                for (int k = 0; k < m; k++)
+                {
+                    var v = st.Regs[k];
+                    args.Add(v ?? new Expr { Kind = "param", IntVal = k });
+                    if (v != null) Consume(st, v);
+                }
+                int cid = ++nextCallId;
+                bool isp = low == 0x1D;
+                var pf = st.Pushf;
+                bool over = st.PushfOver;
+                st.Pushf = null;
+                st.PushfOver = false;
+
+                var callExpr = new Expr
+                {
+                    Kind = "call",
+                    IntVal = cid,
+                    StrVal = tgtName,
+                    Args = args,
+                    IsLatent = isp,
+                    LatentDur = (isp && pf != null && pf.Kind == "f" && over) ? pf : null,
+                };
+                if (b < 0 || b >= 16)
+                {
+                    Dest(st, b, callExpr, outStmts);
+                }
+                else
+                {
                     st.Pending[cid] = outStmts.Count;
                     outStmts.Add(new Stmt { Kind = "pcall", Lhs = callExpr });
                     st.Regs[b] = callExpr;
                     st.Fresh.Clear();
                     if (isBuiltin && ReturnFuncs.Contains(tgtName))
                         st.Fresh.Add(b);
-                    return;
                 }
-                throw new InvalidOperationException("Unsupported opcode at instruction " + i);
             }
 
-            List<Stmt> Finish(DecState st, List<Stmt> raw)
+            private static List<Stmt> Finish(DecState st, List<Stmt> raw)
             {
                 var keep = new List<Stmt>();
                 foreach (var s in raw)
@@ -1177,13 +1330,13 @@ namespace AirstrikeStudio
                 return keep;
             }
 
-            List<Stmt> ParseBlock(int i, int end, Tuple<int, int> loop = null)
+            private List<Stmt> ParseBlock(int i, int end, Tuple<int, int> loop = null)
             {
                 var st = new DecState();
                 var outStmts = new List<Stmt>();
                 while (i < end)
                 {
-                    var ins = Code[i];
+                    var ins = scr.Code[i];
                     int low = ins.Item1 & 0xFF;
                     int hi = ins.Item1 & 0xFF00;
                     int a = ins.Item2, b = ins.Item3;
@@ -1224,14 +1377,16 @@ namespace AirstrikeStudio
                         i++;
                         continue;
                     }
-                    if (low == 0x1A) // JZ
+                    if (low == 0x1A || low == 0x19) // JZ / JNZ
                     {
                         var cond = Opnd(st, hi, "a", a);
+                        if (low == 0x19)
+                            cond = new Expr { Kind = "un", StrVal = "!", Left = cond };
                         int t = i + b;
                         outStmts = Finish(st, outStmts);
                         if (!(i < t && t <= end))
                             throw new InvalidOperationException("Jump out of block at instruction " + i);
-                        var last = Code[t - 1];
+                        var last = scr.Code[t - 1];
                         if (t - 1 > i && (last.Item1 & 0xFF) == 0x1B && (t - 1) + last.Item2 <= i)
                         {
                             var body = ParseBlock(i + 1, t - 1, Tuple.Create((t - 1) + last.Item2, t));
@@ -1260,64 +1415,6 @@ namespace AirstrikeStudio
                 }
                 return Finish(st, outStmts);
             }
-
-            var lines = new List<string>
-            {
-                "// AS3D script source (decompiled by AirstrikeMapStudio / ScriptStudio)",
-                "slots " + Slots + ";",
-            };
-            for (int k = 0; k < 5; k++)
-                if (Entries[k] >= 0)
-                    lines.Add("entry " + RoleNames[k] + " = r" + Entries[k] + ";");
-            if (Cash.Count > 0)
-                lines.Add("cash " + string.Join(", ", Cash.Select(c => Quote(c.Item2) + (c.Item1 != 0 ? " " + c.Item1 : ""))) + ";");
-            if (Defs.Count > 0)
-                lines.Add("globals " + string.Join(", ", Defs) + ";");
-            if (Funcs.Count > 0)
-                lines.Add("functions " + string.Join(", ", Funcs) + ";");
-            foreach (var d in Data)
-            {
-                if (d.Item1 == 2)
-                    lines.Add("var float v" + d.Item2 + " = " + FormatFloatSrc(d.Item3) + ";");
-                else if (d.Item1 == 3 && d.Item3 == d.Item2 + 1)
-                    lines.Add("var vec v" + d.Item2 + ";");
-                else
-                    lines.Add(string.Format(CultureInfo.InvariantCulture, "data {0} {1} 0x{2:x8};", d.Item1, d.Item2, (uint)d.Item3));
-            }
-            lines.Add("");
-
-            var starts = new List<int> { 0 };
-            for (int i = 0; i < n; i++)
-                if ((Code[i].Item1 & 0xFF) == 0 && i + 1 < n)
-                    starts.Add(i + 1);
-            var ends = new List<int>(starts.Skip(1)) { n };
-
-            var roleMap = new Dictionary<int, string>();
-            for (int k = 0; k < 5; k++)
-                if (Entries[k] >= 0 && !roleMap.ContainsKey(Entries[k]))
-                    roleMap[Entries[k]] = RoleNames[k];
-
-            for (int idx = 0; idx < starts.Count; idx++)
-            {
-                int s = starts[idx], e = ends[idx];
-                if (s == e) continue;
-                roleMap.TryGetValue(s, out string role);
-                lines.Add("routine r" + s + (role != null ? " /* " + role + " */" : "") + " {");
-                try
-                {
-                    var body = ParseBlock(s, e);
-                    PrintBlock(body, 1, lines);
-                }
-                catch (Exception ex)
-                {
-                    lines.Add("    // [Hand-patched / unstructured routine: " + ex.Message + "]");
-                    lines.Add("    // Switch to the Assembly (.asm) tab to view or edit instructions.");
-                }
-                lines.Add("}");
-                lines.Add("");
-            }
-
-            return string.Join("\r\n", lines);
         }
 
         public string BuildInfoSummary(string filePath = "")

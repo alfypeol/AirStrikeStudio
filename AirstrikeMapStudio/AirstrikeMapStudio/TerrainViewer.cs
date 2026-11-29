@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -181,7 +181,7 @@ namespace AirstrikeStudio
         // ═════════════════════════════════════════════════════════════════
 
         public TerrainViewer(Map source, string name)
-            : this(source, name, Path.Combine(@"E:\Air Strike 3D", "data")) { }
+            : this(source, name, Environment.GetEnvironmentVariable("AS3D_DATA_DIR") ?? "") { }
 
         public TerrainViewer(Map source, string name, string dataFolder, string environmentOverride = null)
         {
@@ -385,7 +385,7 @@ namespace AirstrikeStudio
             gameCamera = false;
             yaw = -90;
             pitch = 55;
-            distance = map.Width * 40 * 1.5;
+            distance = map.Width * MapWorld.TileSize * 1.5;
             ApplyCamera();
         }
 
@@ -399,8 +399,8 @@ namespace AirstrikeStudio
         public void SetViewCenter(double x, double y)
         {
             if (double.IsNaN(x) || double.IsInfinity(x) || double.IsNaN(y) || double.IsInfinity(y)) return;
-            cx = x * 40;
-            cy = y * 40;
+            cx = x * MapWorld.TileSize;
+            cy = y * MapWorld.TileSize;
             ApplyCamera();
         }
 
@@ -429,7 +429,7 @@ namespace AirstrikeStudio
                 CultureInfo.InvariantCulture,
                 "View center (grid): X {0:F2}, Y {1:F2}  |  Heading {2:F1}°, tilt {3:F1}°, distance {4:F0}\r\n" +
                 "Camera (world): X {5:F1}, Y {6:F1}, Z {7:F1}",
-                cx / 40, cy / 40, yaw, pitch, distance,
+                cx / MapWorld.TileSize, cy / MapWorld.TileSize, yaw, pitch, distance,
                 camera.Position.X, camera.Position.Y, camera.Position.Z)
                 + (gameCamera ? " | Game projection: vertical FOV 60° (static)" : "");
         }
@@ -599,7 +599,7 @@ namespace AirstrikeStudio
                     double z = Z(x, y);
                     MinHeight = Math.Min(MinHeight, z);
                     MaxHeight = Math.Max(MaxHeight, z);
-                    mesh.Positions.Add(new Point3D(x * 40, y * 40, z));
+                    mesh.Positions.Add(new Point3D(x * MapWorld.TileSize, y * MapWorld.TileSize, z));
                     mesh.TextureCoordinates.Add(new Point(x / 4.0, y / 4.0));
                 }
             }
@@ -664,8 +664,8 @@ namespace AirstrikeStudio
 
             visual.Content = group;
             cx = map.Width * 20;
-            cy = (start + (rows - 1) * step / 2.0) * 40;
-            distance = Math.Max(map.Width * 40, rows * step * 40) * 2.1;
+            cy = (start + (rows - 1) * step / 2.0) * MapWorld.TileSize;
+            distance = Math.Max(map.Width * MapWorld.TileSize, rows * step * MapWorld.TileSize) * 2.1;
             ApplyCamera();
         }
 
@@ -732,8 +732,9 @@ namespace AirstrikeStudio
                     model.Material = tex;
                     model.BackMaterial = tex;
                 }
-                catch
+                catch (Exception logEx)
                 {
+                    AppLog.Warn(logEx);
                     assetWarning = " Ground texture unavailable.";
                 }
             }
@@ -747,7 +748,7 @@ namespace AirstrikeStudio
             // A single quad; the OpenGL side tessellates this for the wave.
             foreach (var q in new[] { new Point(0, start), new Point(map.Width, start), new Point(map.Width, end), new Point(0, end) })
             {
-                mesh.Positions.Add(new Point3D(q.X * 40, q.Y * 40, z));
+                mesh.Positions.Add(new Point3D(q.X * MapWorld.TileSize, q.Y * MapWorld.TileSize, z));
                 mesh.TextureCoordinates.Add(new Point(q.X / 4, q.Y / 4));
             }
             foreach (int i in new[] { 0, 1, 2, 0, 2, 3 })
@@ -761,8 +762,9 @@ namespace AirstrikeStudio
                 if (waterPath.Length > 0)
                     mat = Texture(waterPath, waterOpacity);
             }
-            catch
+            catch (Exception logEx)
             {
+                AppLog.Warn(logEx);
                 assetWarning += " Water texture unavailable; plain fallback.";
             }
 
@@ -1059,8 +1061,8 @@ namespace AirstrikeStudio
             for (int i = 0; i < 4; i++)
             {
                 mesh.Positions.Add(new Point3D(
-                    (x + dx[i]) * 40,
-                    (y + dy[i]) * 40,
+                    (x + dx[i]) * MapWorld.TileSize,
+                    (y + dy[i]) * MapWorld.TileSize,
                     Z(x + dx[i], y + dy[i]) + 0.15));
                 mesh.TextureCoordinates.Add(uv[(i - turn + 4) % 4]);
             }

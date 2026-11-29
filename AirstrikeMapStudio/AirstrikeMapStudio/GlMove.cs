@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Windows.Media.Imaging;
@@ -74,49 +74,54 @@ namespace AirstrikeStudio
             if (current.X == x && current.Y == y) return;
 
             Map updated = CommitMove(SelectedIndex, x, y, MoveRoutes);
-            SyncPlacements(updated);
+            SyncPlacements(updated, terrainMayHaveChanged: false);
         }
 
         /// <summary>
         /// Diffs the current scene against <paramref name="updated"/> and
         /// applies the minimum change needed to bring the scene in sync.
         /// </summary>
-        public void SyncPlacements(Map updated)
+        public void SyncPlacements(Map updated, bool terrainMayHaveChanged = true)
         {
             if (updated == null) return;
 
             var copy = updated.Clone();
 
-            // --- ADD THIS BLOCK ---
             // If the map was resized, the cell arrays no longer match in length.
-            // Force a full terrain rebuild and return early to avoid index errors.
             if (copy.Width != map.Width || copy.Height != map.Height)
             {
-                RebuildTerrain(copy);
+                RebuildTerrain(copy, heightsChanged: true);
                 Changed();
                 SelectionChanged?.Invoke(this, EventArgs.Empty);
                 return;
             }
-            // ----------------------
 
-            // ── Path A: did any cell height change? ─────────────────────
-            bool terrainChanged = false;
-            for (int i = 0; i < map.Cells.Length; i++)
-            // ... rest of the method
+            // ── Path A: did any cell height or tile change? ─────────────
+            if (terrainMayHaveChanged)
             {
-                if (map.Cells[i] != copy.Cells[i])
+                bool terrainChanged = false;
+                bool heightsChanged = false;
+                for (int i = 0; i < map.Cells.Length; i++)
                 {
-                    terrainChanged = true;
-                    break;
+                    uint a = map.Cells[i], b = copy.Cells[i];
+                    if (a != b)
+                    {
+                        terrainChanged = true;
+                        if ((a & 0xFFu) != (b & 0xFFu))
+                        {
+                            heightsChanged = true;
+                            break;
+                        }
+                    }
                 }
-            }
 
-            if (terrainChanged)
-            {
-                RebuildTerrain(copy);
-                Changed();
-                SelectionChanged?.Invoke(this, EventArgs.Empty);
-                return;
+                if (terrainChanged)
+                {
+                    RebuildTerrain(copy, heightsChanged);
+                    Changed();
+                    SelectionChanged?.Invoke(this, EventArgs.Empty);
+                    return;
+                }
             }
 
             // ── Path B: did the object count, types, or scripts change? ──
@@ -141,50 +146,54 @@ namespace AirstrikeStudio
                 if (savedSelection >= 0 && savedSelection < copy.Objects.Count)
                     selectionState.SetSelection(new[] { savedSelection }, copy.Objects.Count);
             }
-            pickIndex.Invalidate();
 
             // ── Path C: in-place vertex transforms for moved objects ─────
-            // Every part's mesh is transformed directly (baked) rather than
-            // wrapped in a WPF transform. This is required because the GL
-            // display list path iterates vertex positions, not transforms.
-            foreach (var pair in sceneryIds)
+            bool anyTransformed = false;
+            if (!reload)
             {
-                var before = map.Objects[pair.Value];
-                var after  = copy.Objects[pair.Value];
-
-                if (before.X == after.X
-                    && before.Y == after.Y
-                    && before.Setting6 == after.Setting6)
-                    continue;
-
-                double dz = ObjectZ(after,  after.X,  after.Y)
-                          - ObjectZ(before, before.X, before.Y);
-
-                var mesh = (MeshGeometry3D)pair.Key.Geometry;
-                var delta = new Vector3D(
-                    (after.X - before.X) * 40,
-                    (after.Y - before.Y) * 40,
-                    dz);
-
-                double angle = (after.Setting6 - before.Setting6) * Math.PI / 6;
-                double c = Math.Cos(angle);
-                double s = Math.Sin(angle);
-
-                for (int i = 0; i < mesh.Positions.Count; i++)
+                foreach (var pair in sceneryIds)
                 {
-                    var v = mesh.Positions[i];
-                    double x = v.X - MapWorld.SpawnX(before.X);
-                    double y = v.Y - MapWorld.SpawnY(before.Y);
-                    mesh.Positions[i] = new Point3D(
-                        MapWorld.SpawnX(after.X) + c * x - s * y,
-                        MapWorld.SpawnY(after.Y) + s * x + c * y,
-                        v.Z + delta.Z);
+                    var before = map.Objects[pair.Value];
+                    var after  = copy.Objects[pair.Value];
+
+                    if (before.X == after.X
+                        && before.Y == after.Y
+                        && before.Setting6 == after.Setting6)
+                        continue;
+
+                    anyTransformed = true;
+                    double dz = ObjectZ(after,  after.X,  after.Y)
+                              - ObjectZ(before, before.X, before.Y);
+
+                    var mesh = (MeshGeometry3D)pair.Key.Geometry;
+                    var delta = new Vector3D(
+                        (after.X - before.X) * MapWorld.TileSize,
+                        (after.Y - before.Y) * MapWorld.TileSize,
+                        dz);
+
+                    double angle = (after.Setting6 - before.Setting6) * Math.PI / 6;
+                    double c = Math.Cos(angle);
+                    double s = Math.Sin(angle);
+
+                    for (int i = 0; i < mesh.Positions.Count; i++)
+                    {
+                        var v = mesh.Positions[i];
+                        double x = v.X - MapWorld.SpawnX(before.X);
+                        double y = v.Y - MapWorld.SpawnY(before.Y);
+                        mesh.Positions[i] = new Point3D(
+                            MapWorld.SpawnX(after.X) + c * x - s * y,
+                            MapWorld.SpawnY(after.Y) + s * x + c * y,
+                            v.Z + delta.Z);
+                    }
                 }
             }
 
+            if (reload || anyTransformed)
+                pickIndex.Invalidate();
+
             map = copy;
 
-            if (glContext != IntPtr.Zero)
+            if ((reload || anyTransformed) && glContext != IntPtr.Zero)
             {
                 wglMakeCurrent(deviceContext, glContext);
                 BuildSceneryList();

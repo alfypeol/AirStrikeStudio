@@ -31,5 +31,17 @@ namespace AirstrikeStudio
                 dialog.ShowDialog(this);
             }
         }
+
+        /// <summary>
+        /// Opens the dedicated GUI Cutscene Editor (.cut) window with its own 3D camera viewport.
+        /// </summary>
+        public void OpenCutsceneEditor(string initialCutscenePath = null)
+        {
+            string dataDir = inspectorAssets?.Root ?? "";
+            using (var dialog = new CutsceneEditorDialog(dataDir, null, initialCutscenePath))
+            {
+                dialog.ShowDialog(this);
+            }
+        }
     }
 }

@@ -1,121 +1,343 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
+using System.Linq;
 using System.Windows.Forms;
 
 namespace AirstrikeStudio
 {
     /// <summary>
-    /// The F1 help dialog. The <see cref="Guide"/> text is user-facing and
-    /// should be edited only when the editor's behavior changes.
+    /// The F1 Help &amp; Shortcuts hub and About dialog.
     /// </summary>
     public static class EditorHelp
     {
-        public const string Guide = @"AIRSTRIKE MAP STUDIO — 3D WORKSPACE
+        private sealed class ShortcutEntry
+        {
+            public string Category;
+            public string Keys;
+            public string Action;
+        }
 
-GET STARTED
-Open a map, or create a new map with an environment preset. Use Save As for a separate mission file. Mission settings control the mission assignment and environment; their save is separate from map saving.
+        private static readonly ShortcutEntry[] Shortcuts =
+        {
+            // File & Document
+            new ShortcutEntry { Category = "File & Document", Keys = "Ctrl+N", Action = "Create a new map with environment preset" },
+            new ShortcutEntry { Category = "File & Document", Keys = "Ctrl+O", Action = "Open an existing .hsc map file" },
+            new ShortcutEntry { Category = "File & Document", Keys = "Ctrl+S", Action = "Save current map (creates .bak backup on first overwrite)" },
+            new ShortcutEntry { Category = "File & Document", Keys = "Ctrl+Shift+S", Action = "Save map as a new .hsc file" },
+            new ShortcutEntry { Category = "File & Document", Keys = "Ctrl+Z", Action = "Undo last map / terrain / tile / route edit" },
+            new ShortcutEntry { Category = "File & Document", Keys = "Ctrl+Y / Ctrl+Shift+Z", Action = "Redo undone edit" },
 
-CAMERA AND SELECTION
-Window size/maximized state, sidebar width and route display preferences are saved when the 3D workspace closes. View & camera contains Reset view preferences. Editing tools always start in selection mode. Preferences are stored in editor-preferences.txt beside the editor; mission fog and map camera position still use their normal defaults.
-Only one editing tool is active at a time. The bottom status line describes the active tool. Escape cancels an unfinished action and returns to selection/navigation; text and property editors retain their own Escape behavior. Leaving Terrain or Tiles & roads turns its brush off; other tools remain active until changed or cancelled.
-Drag to orbit; right-drag to pan; wheel to zoom. View & camera contains Fit map and Focus selection. Ctrl+F frames the selection. The Map overview tab shows objects and view center; click it to navigate.
-The Object list reports selected objects hidden by its filters. Clear filters reveals all rows without changing the selection. Group actions still include filtered-out selected objects.
-Click an object to select it. Ctrl-click toggles group membership. Enable Box select and drag a rectangle; Ctrl-drag toggles enclosed model centers. Hidden objects can be included. Alt-click opens overlapping model choices.
-Turn Box select off before dragging objects. Terrain, tile and placement tools take priority over selection tools.
+            // Camera & Navigation
+            new ShortcutEntry { Category = "Camera & Navigation", Keys = "Left-Drag", Action = "Orbit 3D camera around center point" },
+            new ShortcutEntry { Category = "Camera & Navigation", Keys = "Right-Drag", Action = "Pan 3D camera across terrain" },
+            new ShortcutEntry { Category = "Camera & Navigation", Keys = "Mouse Wheel", Action = "Zoom camera in / out" },
+            new ShortcutEntry { Category = "Camera & Navigation", Keys = "W / A / S / D", Action = "Pan camera (hold Shift for fast pan)" },
+            new ShortcutEntry { Category = "Camera & Navigation", Keys = "Q / E", Action = "Rotate camera heading left / right (Shift = 15°)" },
+            new ShortcutEntry { Category = "Camera & Navigation", Keys = "Home", Action = "Reset camera to default 45° mission view" },
+            new ShortcutEntry { Category = "Camera & Navigation", Keys = "Ctrl+Shift+F", Action = "Focus & frame currently selected object(s)" },
+            new ShortcutEntry { Category = "Camera & Navigation", Keys = "Ctrl+1 .. Ctrl+5", Action = "Save current camera view to bookmark slot 1–5" },
+            new ShortcutEntry { Category = "Camera & Navigation", Keys = "1 .. 5", Action = "Jump camera to saved bookmark slot 1–5" },
 
-OBJECTS AND GROUPS
-Objects & selection contains placement, movement, duplication (including Clone +2,+2), deletion, Box select, Rotate group, Align / space, and Shared settings.
-The interactive 3D Transform Gizmo appears when an object is selected: Red arrow = move along X, Green arrow = move along Y, Gold/Cyan ring = rotate facing in 30° increments, Center diamond = planar move. Drag any handle to interact. Toggle with the '3D Gizmo' toolbar checkbox or View menu.
-Align / space aligns spawn centers on X or Y to the active object, or distributes three or more objects between their outermost coordinates. Whole-cell spacing can differ by one cell. Move waypoints controls route translation. Alignment may overlap objects; Ctrl+Z restores the whole operation.
-Add object arms placement; click terrain to place it. Duplicate copies the selection; click a destination. Escape cancels pending placement.
-Move: drag object moves selected objects together. Move waypoints in the Routes tab controls whether routes follow. Numeric Position fields change spawn only.
-Move to / Duplicate to use the primary object's destination and preserve group spacing. Their route checkbox is independent for that operation.
-Rotate group offers a pivot and optional route rotation. Grid rounding can slightly change spacing. Route segments keep their shape between snapped endpoints; undo restores exact original data.
-Shared settings changes only checked fields. Route behavior skips objects without waypoints. Replace object retains route, facing, drops and script override.
+            // Selection & Objects
+            new ShortcutEntry { Category = "Selection & Objects", Keys = "Ctrl+F", Action = "Quick Find / Filter placed objects (type, script, drop, route, OOB)" },
+            new ShortcutEntry { Category = "Selection & Objects", Keys = "Click / Ctrl+Click", Action = "Select object / toggle multi-selection group membership" },
+            new ShortcutEntry { Category = "Selection & Objects", Keys = "Alt+Click", Action = "Pick between overlapping objects at cursor" },
+            new ShortcutEntry { Category = "Selection & Objects", Keys = "Arrow Keys", Action = "Nudge selected object(s) by 1 tile (Shift = 5 tiles)" },
+            new ShortcutEntry { Category = "Selection & Objects", Keys = "Ctrl+D", Action = "Duplicate selected object(s) and arm click-to-place" },
+            new ShortcutEntry { Category = "Selection & Objects", Keys = "Ctrl+Shift+D", Action = "Instant clone selected object(s) at +2, +2 offset" },
+            new ShortcutEntry { Category = "Selection & Objects", Keys = "Ctrl+T", Action = "Numeric translate / move selected object(s) to coordinates" },
+            new ShortcutEntry { Category = "Selection & Objects", Keys = "R  or  [ / ]", Action = "Rotate pending placement preview by 30° steps" },
+            new ShortcutEntry { Category = "Selection & Objects", Keys = "Delete", Action = "Delete selected object(s) or active waypoint" },
+            new ShortcutEntry { Category = "Selection & Objects", Keys = "Esc / Right-Click Tap", Action = "Cancel active tool/placement or deselect" },
 
-ROUTES
-Routes contains Edit route, Move waypoints, Rotate route, Copy/Paste route, and Align final approach. Drop-item table is directly accessible from the document toolbar. Waypoint rows and precise settings remain in the right panel.
-Show routes for chooses Active object, Selected group or All objects. The Route checkbox in View & camera hides all routes. The active route is mint with waypoint numbers; other routes use repeating comparison colors and have no editing handles. Select a single object to edit its route. Dashed lines connect spawn to the first waypoint. Routes are hidden while dragging objects.
-Select a waypoint row for handles. Edit route enables dragging points and handles. Handle A (arrival) is cyan, Handle B (departure) is coral pink. By default, handles move independently without affecting the opposite side; hold Shift or Alt to mirror. Use Free WP / Mirror WP or the 'Independent handles' checkbox to toggle constraints. Changing waypoint X/Y shifts both handles.
-Rotate route turns waypoints and handles around spawn, first waypoint or route center, with an option to maintain object facing.
-Align final approach changes the last arrival handle using the preceding segment. It does not set spawn facing or wait.
-Wait interpretation depends on scripts. Stored Mode meaning is not fully verified. A route preview is geometry, not gameplay simulation.
+            // Routes & Waypoints
+            new ShortcutEntry { Category = "Routes & Waypoints", Keys = "Ctrl+Shift+C", Action = "Copy selected object's waypoint route" },
+            new ShortcutEntry { Category = "Routes & Waypoints", Keys = "Ctrl+Shift+V", Action = "Paste copied route onto selected object" },
+            new ShortcutEntry { Category = "Routes & Waypoints", Keys = "Ctrl+Shift+R", Action = "Rotate selected route(s) around pivot" },
+            new ShortcutEntry { Category = "Routes & Waypoints", Keys = "Shift+Drag Handle", Action = "Mirror opposite Bézier handle while dragging" },
 
-DROPS AND SCRIPTS
-Drop-item table shows entry usage. Replacement changes all users; removal remaps references to your chosen entry. 0 means no map override, not necessarily no drop.
-Script override takes priority over the default definition. Clearing it restores the default selection. Existence checks do not prove behavior or attachment compatibility.
+            // Testing & Tools
+            new ShortcutEntry { Category = "Testing & Tools", Keys = "F4", Action = "Open Mission Settings (levels.txt environment & slot assignment)" },
+            new ShortcutEntry { Category = "Testing & Tools", Keys = "F5", Action = "Run Check Map (structural, asset, script & mission validation)" },
+            new ShortcutEntry { Category = "Testing & Tools", Keys = "F6", Action = "Test Mission in-game (OpenAirStrike teleport, god mode & pause-to-exit)" },
+            new ShortcutEntry { Category = "Testing & Tools", Keys = "F7", Action = "Headless Map Verification (OpenAirStrike runtime audit)" },
+            new ShortcutEntry { Category = "Testing & Tools", Keys = "Ctrl+Shift+E / Ctrl+Alt+S", Action = "Open Script Studio (.scr decompiler, C compiler & assembler)" },
+            new ShortcutEntry { Category = "Testing & Tools", Keys = "F1", Action = "Open this Help & Keyboard Shortcuts reference" },
 
-TERRAIN AND TILES
-Terrain supports raise/lower, smooth, and level/flatten with radius, strength and soft-edge controls. Level can sample the starting height or use a stored target.
-Tiles & roads supports painting, rotation and erasing. Release a stroke to commit one undo step. Escape cancels the current stroke.
+            // Script Studio IDE
+            new ShortcutEntry { Category = "Script Studio IDE", Keys = "F5 / Ctrl+S", Action = "Compile C-Source (or Assemble ASM) and save .scr" },
+            new ShortcutEntry { Category = "Script Studio IDE", Keys = "F7", Action = "Check syntax without saving (highlights error line in red)" },
+            new ShortcutEntry { Category = "Script Studio IDE", Keys = "F12 / Alt+Left", Action = "Go to Definition (routine, var, API, entity .scr) / Navigate Back" },
+            new ShortcutEntry { Category = "Script Studio IDE", Keys = "Ctrl+Space", Action = "Trigger Engine Built-in autocomplete popup (101 functions)" },
+            new ShortcutEntry { Category = "Script Studio IDE", Keys = "Ctrl+F / Ctrl+H / Ctrl+G", Action = "Find / Find & Replace / Go to Line" },
+            new ShortcutEntry { Category = "Script Studio IDE", Keys = "Ctrl+/  •  Ctrl+D", Action = "Toggle line comment  •  Duplicate line" },
+            new ShortcutEntry { Category = "Script Studio IDE", Keys = "Alt+Up / Alt+Down", Action = "Move current line up / down" },
+            new ShortcutEntry { Category = "Script Studio IDE", Keys = "Ctrl+B  •  Alt+Z", Action = "Toggle Script Explorer sidebar  •  Toggle word wrap" },
+            new ShortcutEntry { Category = "Script Studio IDE", Keys = "Ctrl+ / Ctrl- / Ctrl+0", Action = "Zoom editor font in / out / reset" },
+        };
 
-WATER OPACITY
-Mission settings -> Water opacity accepts 0 (transparent) through 1 (opaque), with dot or comma decimal input. Save mission updates the preview and levels.txt. Water height and ship placement remain independent of opacity; View & camera -> Animate water (preview) enables a small vertical oscillation and texture movement. Uncheck to pause at the current phase. It pauses during editing and when hidden/minimized; saved heights and object positions do not change. The preview clock is independent of the game.
+        public const string Guide = @"AIRSTRIKE MAP STUDIO v1.3.0 — 3D WORKSPACE GUIDE
 
-SAVE AND RECOVERY
-Assets & export -> Test mission temporarily assigns the saved open map to a chosen mission. Optionally use the open map's environment. The map must be inside the selected game data folder. Launch game after assigning starts AirStrike3D.exe after saving and assigning successfully. Uncheck it to launch manually. If the game is already running, reload the chosen mission there. Launching does not automatically select the mission. The assignment persists after closing/restarting the editor. Open Test mission again and choose Restore previous assignment when finished. External changes to levels.txt prevent automatic restore; the session record and backups are retained. This operation is separate from map undo/redo.
-Assets & export provides game data folder selection, scrollable asset diagnostics and waypoint CSV export for one selected routed object. Switching assets rebuilds the preview while retaining the map, unsaved edits, undo history and camera. It does not copy game assets or change the mission assignment. CSV exports stored route values; it does not simulate movement.
-Inspect selected model shows resolved model, texture and script paths, missing files and static assembly reports for one selected object. Open 3D preview rotates and zooms the model; Attachments toggles supported static parts. Inspection never applies map edits. Script overrides are reported but their runtime effects are not simulated.
-Existing map files receive backups when overwritten. Check map reports structural, asset and route concerns; it cannot guarantee gameplay.
-Recovery copies save every 60 seconds while edits are unsaved. Restart offers restoration as an unsaved map. Save As stores the recovered map. Declined recovery copies remain available; normal save or explicit discard clears the current recovery copy. Up to one minute of edits may not be recovered.
+GETTING STARTED
+• Open a .hsc map or create a new map with an environment preset (File -> New / Open).
+• Mission Settings (F4) manages levels.txt mission slot assignment, fog, lighting, water, and textures separately from map saving.
+• Auto-recovery saves an unsaved recovery copy every 60 seconds; overwriting an existing map creates a .bak backup.
 
-SHORTCUTS IN 3D
-Ctrl+N  New map
-Ctrl+O  Open map
-Ctrl+S  Save
-Ctrl+Shift+S  Save As
-Ctrl+Z  Undo map edit
-Ctrl+Y / Ctrl+Shift+Z  Redo map edit
-Ctrl+F  Focus selection
-Ctrl+T  Move selection to coordinates
-Ctrl+D  Duplicate selection to coordinates
-Ctrl+Shift+D  Duplicate selection with a +2,+2 offset
-Ctrl+Shift+C  Copy selected object's route
-Ctrl+Shift+V  Paste route onto selected object
-Ctrl+Shift+R  Rotate selected route(s)
-F4 / Ctrl+Shift+E  Script Studio (.scr editor, decompiler, assembler)
-F5  Check map
-F1  This guide
-Escape / Right-Click tap  Cancel placement, disarm tool, or deselect object
-Text fields may handle their own editing shortcuts. Finish or cancel text edits before using map shortcuts.
-Undo/redo, focus-selection and numeric move/duplicate shortcuts are reserved for the focused text, numeric, dropdown or property editor. Click the viewport to use those shortcuts on the map.
+3D VIEWPORT, GIZMO & ENCOUNTER GUIDE
+• Only one editing mode is active at a time. Active mode buttons highlight in color matching the bottom status badge (Esc cancels back to Select).
+• 3D Transform Gizmo: Red arrow = X move, Green arrow = Y move, Cyan/Gold ring = 30° facing rotation, Center diamond = planar move.
+• Floating Pickups & Aircraft: Helicopters, planes, and floating pickups (items.obj scripts setting self.f5[2] = 100) render at world Z 100 with a cyan vertical ground drop-line when selected so tile alignment stays clear.
+• Quick Find (Ctrl+F): Search placed objects by type, script override, drop item, #index, or X,Y position. Filter by Has Route, Has Script Override, Has Drop Item, or Outside Map Grid, and click Select All Matches for instant bulk editing.
+• 3D Encounter & Corridor Guide (View -> Show Encounter & Corridor Guide):
+  - Cyan rails (Z = 100): Player helicopter playable horizontal corridor (center ± 237 world units).
+  - Soft amber band: Approximate in-game camera view window around your current CenterY.
+  - Green line (+1000 ahead of mapPos): Exact engine spawn-activation horizon.
+  - Red line (-64 behind mapPos): Behind-camera despawn edge.
+  - Orange dashed line + tether: When an enemy is selected, shows where the player helicopter will be when that enemy activates.
 
-PREVIEW LIMITS
-Lighting, water and some attachments remain approximate. Runtime animation, aiming and script state are not simulated. 
-Test saved missions in-game..";
+OBJECTS & GROUPS
+• Click to select; Ctrl+Click toggles multi-select; Alt+Click picks between overlapping objects; Box Select drags a marquee rectangle.
+• Arrow keys nudge selected objects by 1 tile (Shift = 5 tiles).
+• Align / Space, Rotate Group, Shared Settings, Clone +2,+2 (Ctrl+Shift+D), and Replace Object all support multi-object selections.";
+
+        private const string RoutesAndTerrainGuide = @"ROUTES & BÉZIER WAYPOINTS
+• Switch to the Routes tab and enable Edit route to drag waypoints and curve handles directly in 3D.
+• Show routes for: Active object, Selected group, or All objects.
+• Handle A (arrival) is cyan; Handle B (departure) is coral pink. Handles move independently by default — hold Shift while dragging to mirror both handles.
+• Click ground: +WP lets you append waypoints directly by clicking the terrain.
+• Route Tools & Transform: Reverse direction, Smooth Bézier curve, Rotate route (Ctrl+Shift+R), Copy/Paste route (Ctrl+Shift+C / V), Bulk-set wait times, and Export/Import Waypoints CSV.
+• Move waypoints controls whether moving an object translates its route along with it.
+
+TERRAIN SCULPTING & HEIGHTMAPS
+• Switch to the Terrain tab and toggle Sculpt terrain (amber pill).
+• Tools: Raise / Lower, Level / Flatten (sample start height or fixed 0–255 target), Smooth, Noise / Roughen, and 2-click Ramp / Slope.
+• Level Presets quickly set flatten targets (Water Level, Lowland 64, Mid-Plains 128, Highland 192, Min 0, Max 255).
+• Heightmap PNG/BMP Export & Import (Terrain -> Heightmap ▾ or Assets & export): Export the 8-bit elevation grid to edit in Photoshop/GIMP, then re-import without disturbing any ground tiles, roads, objects, or routes (full Ctrl+Z undo supported).
+
+TILES & ROADS
+• Switch to the Tiles & roads tab and toggle Paint tiles (violet pill).
+• Paint ground/road tiles with rotation and erase support; tile-only edits use a fast terrain rebuild that keeps all 3D scenery loaded.
+• Each mouse stroke commits as a single Ctrl+Z undo step; press Esc mid-stroke to cancel.";
+
+        private const string TestingAndScriptsGuide = @"TESTING & VALIDATION
+• Check Map (F5): Runs non-destructive structural, asset, script (.scr), drop-table, waypoint, and levels.txt cross-reference checks. Double-click any finding to jump the camera straight to that object or waypoint.
+• Test Mission (F6): Temporarily assigns the saved map to a mission slot in levels.txt and launches your game EXE (remembered per data folder).
+  - With OpenAirStrike (as3d_game.exe): launches directly into the mission (--test-mission) with full music, real Pause Screen on Esc (Quit exits straight back to Map Studio), optional God Mode (--god), and Start-Grid Teleport (--start-grid X,Y) to jump straight to any boss or encounter!
+  - Use Restore previous assignment in Test Mission when finished testing.
+• Headless Verification (F7): Runs OpenAirStrike's headless runtime audit in the background to catch runtime script/entity issues without leaving the editor.
+
+SCRIPT STUDIO IDE (Ctrl+Shift+E / Ctrl+Alt+S)
+• Browse all .scr scripts in the loaded data folder (★ = used on current map, [WP] = uses waypoint functions).
+• Decompiles RCSL bytecode into readable C-like source and compiles back to standard AirStrike 3D / Sequel / OpenAirStrike .scr binaries (with automatic .bak backup on first save).
+• Live API Hint Bar: Moving the caret onto or inside any of the 101 engine built-ins displays its signature with the active parameter highlighted, compatibility badge ([AS3D] vs [Sequel]), and description.
+• Error Highlighting: Syntax errors on Check (F7) or Compile (F5) jump directly to the failing line and highlight both the line and gutter in red.
+• Routine / Label Navigator: Jump between routines in C-Source mode or labels/.entry roles in Assembly mode; tracks the routine containing your caret.
+• F12 Go to Definition resolves local routines, script variables, Engine API docs, and quoted entity names (opening that entity's .scr script); Alt+Left navigates back.";
 
         public static void Show(IWin32Window owner)
         {
+            bool dark = (owner is GlTerrainWindow w && w.DarkModeEnabled);
+
+            Color bgForm = dark ? Color.FromArgb(24, 30, 41) : SystemColors.Control;
+            Color bgSurface = dark ? Color.FromArgb(30, 41, 59) : Color.FromArgb(248, 250, 252);
+            Color bgInput = dark ? Color.FromArgb(15, 23, 42) : SystemColors.Window;
+            Color fgPrimary = dark ? Color.FromArgb(226, 232, 240) : SystemColors.ControlText;
+            Color fgMuted = dark ? Color.FromArgb(148, 163, 184) : Color.FromArgb(71, 85, 105);
+
             using (var form = new Form
             {
-                Text = "Map editor help and shortcuts",
-                Width = 760,
+                Text = "AirStrike Map Studio v1.3.0 — Help & Keyboard Shortcuts",
+                Width = 860,
                 Height = 680,
-                MinimumSize = new Size(500, 400),
+                MinimumSize = new Size(640, 460),
                 StartPosition = FormStartPosition.CenterParent,
+                BackColor = bgForm,
+                ForeColor = fgPrimary,
             })
             {
-                var text = new TextBox
+                var header = new Panel
                 {
-                    Dock = DockStyle.Fill,
-                    Multiline = true,
-                    ReadOnly = true,
-                    ScrollBars = ScrollBars.Vertical,
-                    Font = new Font("Segoe UI", 10),
-                    Text = Guide.Replace("\n", "\r\n"),
+                    Dock = DockStyle.Top,
+                    Height = 56,
+                    BackColor = Color.FromArgb(28, 35, 48),
+                    Padding = new Padding(14, 8, 14, 8),
                 };
-                var close = new Button
+                header.Controls.Add(new Label
                 {
-                    Text = "Close",
+                    Text = "AirStrike Map Studio — Help & Keyboard Shortcuts",
+                    Font = EditorTheme.Font("Segoe UI", 12f, FontStyle.Bold),
+                    ForeColor = Color.White,
+                    AutoSize = true,
+                    Location = new Point(14, 8),
+                });
+                header.Controls.Add(new Label
+                {
+                    Text = "v1.3.0  •  Searchable hotkeys, 3D workspace guide, terrain/route workflows, and Script Studio IDE reference",
+                    Font = EditorTheme.Font("Segoe UI", 8.5f),
+                    ForeColor = Color.FromArgb(170, 195, 230),
+                    AutoSize = true,
+                    Location = new Point(15, 32),
+                });
+
+                var tabs = new TabControl { Dock = DockStyle.Fill, Font = EditorTheme.UiRegular };
+                tabs.TabPages.Add(BuildShortcutsTab(bgForm, bgInput, fgPrimary, fgMuted, dark));
+                tabs.TabPages.Add(BuildGuideTab("3D Workspace", Guide, bgForm, bgInput, fgPrimary));
+                tabs.TabPages.Add(BuildGuideTab("Routes, Terrain & Tiles", RoutesAndTerrainGuide, bgForm, bgInput, fgPrimary));
+                tabs.TabPages.Add(BuildGuideTab("Testing & Script Studio", TestingAndScriptsGuide, bgForm, bgInput, fgPrimary));
+
+                var footer = new Panel
+                {
                     Dock = DockStyle.Bottom,
-                    Height = 32,
+                    Height = 44,
+                    BackColor = bgSurface,
+                    Padding = new Padding(10, 6, 10, 6),
+                };
+                var aboutBtn = new Button
+                {
+                    Text = "About…",
+                    Width = 84,
+                    Height = 30,
+                    Dock = DockStyle.Left,
+                };
+                aboutBtn.Click += (s, e) => ShowAbout(form);
+
+                var closeBtn = new Button
+                {
+                    Text = "Close (Esc)",
+                    Width = 96,
+                    Height = 30,
+                    Dock = DockStyle.Right,
                     DialogResult = DialogResult.Cancel,
                 };
-                form.Controls.Add(text);
-                form.Controls.Add(close);
-                form.CancelButton = close;
+                if (dark)
+                {
+                    foreach (var b in new[] { aboutBtn, closeBtn })
+                    {
+                        b.FlatStyle = FlatStyle.Flat;
+                        b.BackColor = Color.FromArgb(51, 65, 85);
+                        b.ForeColor = fgPrimary;
+                        b.FlatAppearance.BorderColor = Color.FromArgb(71, 85, 105);
+                    }
+                }
+                footer.Controls.Add(aboutBtn);
+                footer.Controls.Add(closeBtn);
+
+                form.Controls.Add(tabs);
+                form.Controls.Add(header);
+                form.Controls.Add(footer);
+                form.CancelButton = closeBtn;
                 form.ShowDialog(owner);
             }
+        }
+
+        private static TabPage BuildShortcutsTab(Color bgForm, Color bgInput, Color fgPrimary, Color fgMuted, bool dark)
+        {
+            var tab = new TabPage("Keyboard Shortcuts") { BackColor = bgForm, ForeColor = fgPrimary, Padding = new Padding(8) };
+
+            var filterBar = new TableLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                Height = 34,
+                ColumnCount = 4,
+                RowCount = 1,
+                BackColor = bgForm,
+                Padding = new Padding(0, 2, 0, 4),
+            };
+            filterBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            filterBar.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            filterBar.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 175));
+            filterBar.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+            var searchBox = new TextBox { Dock = DockStyle.Fill, BackColor = bgInput, ForeColor = fgPrimary, Font = EditorTheme.UiRegular };
+            var catCombo = new ComboBox
+            {
+                Dock = DockStyle.Fill,
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                BackColor = bgInput,
+                ForeColor = fgPrimary,
+                Font = EditorTheme.UiRegular,
+            };
+            catCombo.Items.Add("All categories");
+            foreach (string cat in Shortcuts.Select(s => s.Category).Distinct())
+                catCombo.Items.Add(cat);
+            catCombo.SelectedIndex = 0;
+
+            var countLbl = new Label { AutoSize = true, Anchor = AnchorStyles.Left, ForeColor = fgMuted, Padding = new Padding(6, 4, 0, 0) };
+
+            filterBar.Controls.Add(new Label { Text = "Search:", AutoSize = true, Anchor = AnchorStyles.Left, ForeColor = fgPrimary, Padding = new Padding(0, 4, 4, 0) }, 0, 0);
+            filterBar.Controls.Add(searchBox, 1, 0);
+            filterBar.Controls.Add(catCombo, 2, 0);
+            filterBar.Controls.Add(countLbl, 3, 0);
+
+            var list = new ListView
+            {
+                Dock = DockStyle.Fill,
+                View = View.Details,
+                FullRowSelect = true,
+                GridLines = !dark,
+                BackColor = bgInput,
+                ForeColor = fgPrimary,
+                Font = EditorTheme.UiRegular,
+            };
+            list.Columns.Add("Category", 155);
+            list.Columns.Add("Shortcut", 180);
+            list.Columns.Add("Action", 460);
+
+            Action refresh = () =>
+            {
+                string q = searchBox.Text.Trim();
+                string cat = catCombo.SelectedItem as string ?? "All categories";
+                list.BeginUpdate();
+                try
+                {
+                    list.Items.Clear();
+                    foreach (var s in Shortcuts)
+                    {
+                        if (cat != "All categories" && s.Category != cat) continue;
+                        if (q.Length > 0
+                            && s.Keys.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0
+                            && s.Action.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0
+                            && s.Category.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0)
+                            continue;
+
+                        var row = new ListViewItem(s.Category);
+                        row.SubItems.Add(s.Keys);
+                        row.SubItems.Add(s.Action);
+                        list.Items.Add(row);
+                    }
+                }
+                finally
+                {
+                    list.EndUpdate();
+                }
+                countLbl.Text = list.Items.Count + " / " + Shortcuts.Length;
+            };
+
+            searchBox.TextChanged += (s, e) => refresh();
+            catCombo.SelectedIndexChanged += (s, e) => refresh();
+            refresh();
+
+            tab.Controls.Add(list);
+            tab.Controls.Add(filterBar);
+            return tab;
+        }
+
+        private static TabPage BuildGuideTab(string title, string text, Color bgForm, Color bgInput, Color fgPrimary)
+        {
+            var tab = new TabPage(title) { BackColor = bgForm, ForeColor = fgPrimary, Padding = new Padding(8) };
+            var box = new RichTextBox
+            {
+                Dock = DockStyle.Fill,
+                ReadOnly = true,
+                BorderStyle = BorderStyle.None,
+                BackColor = bgInput,
+                ForeColor = fgPrimary,
+                Font = EditorTheme.Font("Segoe UI", 9.75f),
+                Text = text.Replace("\r\n", "\n").Replace("\n", "\r\n"),
+            };
+            tab.Controls.Add(box);
+            return tab;
         }
 
         public static void ShowAbout(IWin32Window owner)
@@ -141,15 +363,15 @@ Test saved missions in-game..";
                 var appTitle = new Label
                 {
                     Text = "AirStrike 3D Map Studio & Script Editor",
-                    Font = new Font("Segoe UI", 13f, FontStyle.Bold),
+                    Font = EditorTheme.Font("Segoe UI", 13f, FontStyle.Bold),
                     ForeColor = Color.White,
                     AutoSize = true,
                     Location = new Point(18, 16),
                 };
                 var appVersion = new Label
                 {
-                    Text = "Version 1.2 — Dual-Engine Edition (x86)",
-                    Font = new Font("Segoe UI", 9.5f, FontStyle.Regular),
+                    Text = "Version 1.3.0 — Dual-Engine Edition (x86)",
+                    Font = EditorTheme.Font("Segoe UI", 9.5f, FontStyle.Regular),
                     ForeColor = Color.FromArgb(170, 195, 230),
                     AutoSize = true,
                     Location = new Point(20, 46),
@@ -193,7 +415,7 @@ Test saved missions in-game..";
                     ReadOnly = true,
                     BorderStyle = BorderStyle.None,
                     BackColor = Color.FromArgb(250, 252, 255),
-                    Font = new Font("Segoe UI", 9.25f),
+                    Font = EditorTheme.Font("Segoe UI", 9.25f),
                     Padding = new Padding(12),
                     Text =
 @"Created by alfypeol under the MIT License.
@@ -205,19 +427,16 @@ ACKNOWLEDGEMENTS & CREDITS
 
 • OpenAirStrike (https://github.com/propaint/openairstrike)
   Created by @propaint.
-  A modern, from-scratch C++17 engine reimplementation of AirStrike 3D.
+  A modern, from-scratch C++17 OpenGL engine reimplementation of AirStrike 3D.
   Powers Map Studio's instant headless map integrity verification (F7)
-  and direct CLI test runner (F6). Web demo: https://propaint.github.io/openairstrike/
+  and direct CLI test runner with teleport & pause-to-exit (F6).
+  Web demo: https://propaint.github.io/openairstrike/
 
 • DivoGames
   Original creators of the classic arcade helicopter combat trilogy:
   - AirStrike 3D (2002)
   - AirStrike II (2003)
   - AirStrike II: Gulf Thunder (2004)
-
-• Google ANGLE Project
-  Direct3D 11 translation layer providing seamless hardware-accelerated
-  OpenGL ES rendering pipeline across Windows systems.
 "
                 };
 

@@ -32,29 +32,40 @@
     public static class MapWorld
     {
         public const double TileSize = 40.0;
+        public const float TileSizeF = 40f;
+        public const double HalfTile = 20.0;
+
+        /// <summary>Converts a map-grid coordinate or delta into world units (grid * 40).</summary>
+        public static double GridToWorld(double grid) => grid * TileSize;
+
+        /// <summary>Converts a map-grid coordinate or delta into float world units (grid * 40f).</summary>
+        public static float GridToWorldF(float grid) => grid * TileSizeF;
+
+        /// <summary>Converts a world-space coordinate or delta into map-grid units (world / 40).</summary>
+        public static double WorldToGrid(double world) => world / TileSize;
 
         /// <summary>World X of a spawn placed at grid X <paramref name="x"/>.</summary>
-        public static double SpawnX(double x) => x * TileSize + 20;
+        public static double SpawnX(double x) => x * TileSize + HalfTile;
 
         /// <summary>World Y of a spawn placed at grid Y <paramref name="y"/>.</summary>
-        public static double SpawnY(double y) => y * TileSize - 20;
+        public static double SpawnY(double y) => y * TileSize - HalfTile;
 
         /// <summary>World X of a waypoint placed at grid X <paramref name="x"/>.</summary>
-        public static double RouteX(double x) => x * TileSize + 20;
+        public static double RouteX(double x) => x * TileSize + HalfTile;
 
         /// <summary>World Y of a waypoint placed at grid Y <paramref name="y"/>.</summary>
-        public static double RouteY(double y) => y * TileSize + 20;
+        public static double RouteY(double y) => y * TileSize + HalfTile;
 
         /// <summary>Grid X of a spawn whose world X is <paramref name="world"/>.</summary>
-        public static int SpawnGridX(double world) => (int)System.Math.Round((world - 20) / TileSize);
+        public static int SpawnGridX(double world) => (int)System.Math.Round((world - HalfTile) / TileSize);
 
         /// <summary>Grid Y of a spawn whose world Y is <paramref name="world"/>.</summary>
-        public static int SpawnGridY(double world) => (int)System.Math.Round((world + 20) / TileSize);
+        public static int SpawnGridY(double world) => (int)System.Math.Round((world + HalfTile) / TileSize);
 
         /// <summary>Grid X of a waypoint whose world X is <paramref name="world"/>.</summary>
-        public static int RouteGridX(double world) => (int)System.Math.Round((world - 20) / TileSize);
+        public static int RouteGridX(double world) => (int)System.Math.Round((world - HalfTile) / TileSize);
 
         /// <summary>Grid Y of a waypoint whose world Y is <paramref name="world"/>.</summary>
-        public static int RouteGridY(double world) => (int)System.Math.Round((world - 20) / TileSize);
+        public static int RouteGridY(double world) => (int)System.Math.Round((world - HalfTile) / TileSize);
     }
 }

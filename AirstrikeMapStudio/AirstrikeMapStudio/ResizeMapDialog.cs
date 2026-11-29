@@ -33,7 +33,7 @@ namespace AirstrikeStudio
             };
             Controls.Add(flow);
 
-            flow.Controls.Add(new Label { Text = "Map dimensions (cells)", AutoSize = true, Font = new Font("Segoe UI", 9, FontStyle.Bold) });
+            flow.Controls.Add(new Label { Text = "Map dimensions (cells)", AutoSize = true, Font = EditorTheme.Font("Segoe UI", 9, FontStyle.Bold) });
 
             var dims = new FlowLayoutPanel { Width = 350, Height = 32, WrapContents = false };
             dims.Controls.Add(new Label { Text = "Width", AutoSize = true, Padding = new Padding(0, 6, 0, 0) });

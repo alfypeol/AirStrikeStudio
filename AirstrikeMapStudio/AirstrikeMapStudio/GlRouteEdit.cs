@@ -55,8 +55,8 @@ namespace AirstrikeStudio
             int pick = PickWaypoint(screenX, screenY);
             if (GroundAt(screenX, screenY, out Point3D hit))
             {
-                int gx = Math.Max(MinWaypointCoord, Math.Min(MaxWaypointCoord, (int)Math.Round(hit.X / 40)));
-                int gy = Math.Max(MinWaypointCoord, Math.Min(MaxWaypointCoord, (int)Math.Round(hit.Y / 40)));
+                int gx = Math.Max(MinWaypointCoord, Math.Min(MaxWaypointCoord, (int)Math.Round(hit.X / MapWorld.TileSize)));
+                int gy = Math.Max(MinWaypointCoord, Math.Min(MaxWaypointCoord, (int)Math.Round(hit.Y / MapWorld.TileSize)));
                 if (!routeHover || gx != routeHoverX || gy != routeHoverY || pick != routeHoverPick)
                 {
                     routeHover = true;
@@ -85,8 +85,8 @@ namespace AirstrikeStudio
             if (!GroundAt(screenX, screenY, out Point3D hit))
                 return false;
 
-            int gx = Math.Max(MinWaypointCoord, Math.Min(MaxWaypointCoord, (int)Math.Round(hit.X / 40)));
-            int gy = Math.Max(MinWaypointCoord, Math.Min(MaxWaypointCoord, (int)Math.Round(hit.Y / 40)));
+            int gx = Math.Max(MinWaypointCoord, Math.Min(MaxWaypointCoord, (int)Math.Round(hit.X / MapWorld.TileSize)));
+            int gy = Math.Max(MinWaypointCoord, Math.Min(MaxWaypointCoord, (int)Math.Round(hit.Y / MapWorld.TileSize)));
 
             var draft = SelectedDraft();
             if (draft == null) return false;
@@ -421,8 +421,8 @@ namespace AirstrikeStudio
             }
 
             var original = map.Objects[SelectedIndex].Route[RouteWaypoint];
-            double dx = (hit.X - routeAnchor.X) / 40;
-            double dy = (hit.Y - routeAnchor.Y) / 40;
+            double dx = (hit.X - routeAnchor.X) / MapWorld.TileSize;
+            double dy = (hit.Y - routeAnchor.Y) / MapWorld.TileSize;
 
             routeDraft = map.Objects[SelectedIndex].Clone();
             var w = routeDraft.Route[RouteWaypoint];
@@ -719,7 +719,7 @@ namespace AirstrikeStudio
                 {
                     Dock = DockStyle.Top,
                     AutoSize = true,
-                    Font = new Font("Segoe UI", 9f),
+                    Font = EditorTheme.Font("Segoe UI", 9f),
                     ForeColor = Color.FromArgb(40, 50, 70),
                     Text = "• X / Y coordinates move the waypoint center and shift both tangent handles.\r\n" +
                            "• Mode sets editor tangent constraints (1 = smooth mirrored handles, 0 = independent handles; ignored by the game engine at runtime).\r\n" +

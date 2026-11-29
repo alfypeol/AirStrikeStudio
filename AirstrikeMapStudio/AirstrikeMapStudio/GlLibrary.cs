@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
@@ -398,7 +398,7 @@ namespace AirstrikeStudio
                 SyncPlacements(CommitGroup(draft));
                 SetObjectSelection(ids);
 
-                MessageBox.Show("Bulk replaced " + ids.Length + " objects with " + name + ".", "Replace");
+                (FindForm() as GlTerrainWindow)?.ShowToast("✔ Bulk replaced " + ids.Length + " objects with " + name + ".");
             }
             else
             {
@@ -424,87 +424,15 @@ namespace AirstrikeStudio
                 var assets = GetAssets();
                 var names = SceneryLibrary();
 
-                var filterPanel = new TableLayoutPanel
-                {
-                    Dock = DockStyle.Top,
-                    Height = 62,
-                    ColumnCount = 2,
-                    RowCount = 2,
-                    Padding = new Padding(6, 6, 6, 2),
-                };
-                filterPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 95));
-                filterPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
-                filterPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 26));
-                filterPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 26));
-
-                var categoryBox = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList };
-                categoryBox.Items.AddRange(new object[]
-                {
-                    "All objects",
-                    "Tanks",
-                    "Aircraft / Bosses",
-                    "Vehicles / launchers",
-                    "Turrets & cannons",
-                    "Ships",
-                    "Buildings & structures",
-                    "Flora & nature",
-                    "Pickups",
-                    "Other",
-                });
-
-                var sourceFiles = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
-                foreach (var d in assets.Definitions.Values)
-                {
-                    if (!string.IsNullOrEmpty(d.Source))
-                        sourceFiles.Add(Path.GetFileName(d.Source));
-                }
-                foreach (string src in sourceFiles)
-                    categoryBox.Items.Add("File: " + src);
-                categoryBox.SelectedIndex = 0;
-
-                var search = new TextBox { Dock = DockStyle.Fill };
-
-                filterPanel.Controls.Add(new Label { Text = "Category / file:", AutoSize = true, Padding = new Padding(0, 4, 0, 0) }, 0, 0);
-                filterPanel.Controls.Add(categoryBox, 1, 0);
-                filterPanel.Controls.Add(new Label { Text = "Search name:", AutoSize = true, Padding = new Padding(0, 4, 0, 0) }, 0, 1);
-                filterPanel.Controls.Add(search, 1, 1);
-
-                var split = new SplitContainer
-                {
-                    Dock = DockStyle.Fill,
-                    SplitterDistance = 300,
-                    Padding = new Padding(6),
-                };
+                var filterPanel = BuildSceneryFilterPanel(assets, out var categoryBox, out var search);
+                var split = new SplitContainer { Dock = DockStyle.Fill, SplitterDistance = 300, Padding = new Padding(6) };
 
                 var listBox = new ListBox { Dock = DockStyle.Fill, IntegralHeight = false };
                 var countLabel = new Label { Dock = DockStyle.Bottom, Height = 20, TextAlign = ContentAlignment.MiddleLeft };
                 split.Panel1.Controls.Add(listBox);
                 split.Panel1.Controls.Add(countLabel);
 
-                var previewBox = new PictureBox
-                {
-                    Dock = DockStyle.Top,
-                    Height = 190,
-                    BackColor = Color.FromArgb(24, 30, 38),
-                    SizeMode = PictureBoxSizeMode.Zoom,
-                    BorderStyle = BorderStyle.FixedSingle,
-                };
-                var detailsLabel = new Label
-                {
-                    Dock = DockStyle.Fill,
-                    Padding = new Padding(4, 8, 4, 4),
-                    AutoEllipsis = true,
-                };
-                var preview3dBtn = new Button
-                {
-                    Text = "Open 3D Model Preview…",
-                    Dock = DockStyle.Bottom,
-                    Height = 28,
-                    Enabled = false,
-                };
-                split.Panel2.Controls.Add(detailsLabel);
-                split.Panel2.Controls.Add(previewBox);
-                split.Panel2.Controls.Add(preview3dBtn);
+                BuildSceneryPreviewPane(split.Panel2, out var previewBox, out var detailsLabel, out var preview3dBtn);
 
                 var add = new Button
                 {
@@ -512,7 +440,6 @@ namespace AirstrikeStudio
                     Dock = DockStyle.Bottom,
                     Height = 32,
                 };
-
                 var hint = new Label
                 {
                     Dock = DockStyle.Bottom,
@@ -526,103 +453,13 @@ namespace AirstrikeStudio
                 };
 
                 Action updatePreview = () =>
-                {
-                    string selected = listBox.SelectedItem as string;
-                    if (string.IsNullOrEmpty(selected))
-                    {
-                        previewBox.Image = null;
-                        detailsLabel.Text = "Select an object to see its model preview and definition details.";
-                        preview3dBtn.Enabled = false;
-                        return;
-                    }
-
-                    var thumb = assets.Get(selected);
-                    previewBox.Image = thumb?.Image;
-
-                    if (assets.Definitions.TryGetValue(selected, out var def))
-                    {
-                        string srcFile = string.IsNullOrEmpty(def.Source) ? "(none)" : Path.GetFileName(def.Source);
-                        string flags = "";
-                        if (def.OnWater) flags += "FL_ONWATER ";
-                        if (def.Hidden) flags += "FL_NODRAW ";
-                        if (def.Additive) flags += "BLEND_ADD ";
-                        if (flags.Length == 0) flags = "(none)";
-
-                        detailsLabel.Text =
-                            "Name: " + def.Name + "\r\n" +
-                            "Category: " + GlTerrainWindow.ObjectCategory(def.Name) + "\r\n" +
-                            "Source: " + srcFile + "\r\n" +
-                            "Model: " + (def.Model.Length > 0 ? def.Model : "(none)") + "\r\n" +
-                            "Skin: " + (def.Skin.Length > 0 ? def.Skin : "(default)") + "\r\n" +
-                            "Script: " + (def.Script.Length > 0 ? def.Script : "(none)") + "\r\n" +
-                            "Attachments: " + def.Attachments.Count + "\r\n" +
-                            "Flags: " + flags;
-                        preview3dBtn.Enabled = def.Model.Length > 0 && !def.Hidden && !def.Additive;
-                    }
-                    else
-                    {
-                        detailsLabel.Text =
-                            "Name: " + selected + "\r\n" +
-                            "Map prototype (not found in .obj files).";
-                        preview3dBtn.Enabled = false;
-                    }
-                };
-
-                preview3dBtn.Click += (s, e) =>
-                {
-                    string selected = listBox.SelectedItem as string;
-                    if (string.IsNullOrEmpty(selected)) return;
-                    try
-                    {
-                        using (var viewer = new ModelViewer(assets, selected))
-                            viewer.ShowDialog(form);
-                    }
-                    catch (Exception ex)
-                    {
-                        MessageBox.Show(form, ex.Message, "3D Model Preview");
-                    }
-                };
+                    UpdateSceneryPreview(assets, listBox.SelectedItem as string, previewBox, detailsLabel, preview3dBtn);
 
                 Action filter = () =>
-                {
-                    string cat = categoryBox.SelectedItem as string ?? "All objects";
-                    string q = search.Text.Trim();
-                    listBox.BeginUpdate();
-                    try
-                    {
-                        listBox.Items.Clear();
-                        foreach (string name in names)
-                        {
-                            if (q.Length > 0 && name.IndexOf(q, StringComparison.OrdinalIgnoreCase) < 0)
-                                continue;
+                    FilterSceneryList(assets, names, categoryBox.SelectedItem as string ?? "All objects",
+                        search.Text.Trim(), listBox, countLabel, updatePreview);
 
-                            if (cat.StartsWith("File: ", StringComparison.Ordinal))
-                            {
-                                string targetFile = cat.Substring(6);
-                                if (!assets.Definitions.TryGetValue(name, out var d)
-                                    || !string.Equals(Path.GetFileName(d.Source), targetFile, StringComparison.OrdinalIgnoreCase))
-                                    continue;
-                            }
-                            else if (cat != "All objects")
-                            {
-                                if (GlTerrainWindow.ObjectCategory(name) != cat)
-                                    continue;
-                            }
-
-                            listBox.Items.Add(name);
-                        }
-                        countLabel.Text = listBox.Items.Count + " / " + names.Length + " objects";
-                        if (listBox.Items.Count > 0)
-                            listBox.SelectedIndex = 0;
-                        else
-                            updatePreview();
-                    }
-                    finally
-                    {
-                        listBox.EndUpdate();
-                    }
-                };
-
+                preview3dBtn.Click += (s, e) => OpenScenery3dPreview(form, assets, listBox.SelectedItem as string);
                 search.TextChanged += (s, e) => filter();
                 categoryBox.SelectedIndexChanged += (s, e) => filter();
                 listBox.SelectedIndexChanged += (s, e) => updatePreview();
@@ -650,6 +487,191 @@ namespace AirstrikeStudio
                 form.Controls.Add(add);
                 filter();
                 form.ShowDialog(owner);
+            }
+        }
+
+        private static TableLayoutPanel BuildSceneryFilterPanel(
+            Assets assets, out ComboBox categoryBox, out TextBox search)
+        {
+            var filterPanel = new TableLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                Height = 62,
+                ColumnCount = 2,
+                RowCount = 2,
+                Padding = new Padding(6, 6, 6, 2),
+            };
+            filterPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 95));
+            filterPanel.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+            filterPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 26));
+            filterPanel.RowStyles.Add(new RowStyle(SizeType.Absolute, 26));
+
+            categoryBox = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList };
+            categoryBox.Items.AddRange(new object[]
+            {
+                "All objects",
+                "Tanks",
+                "Aircraft / Bosses",
+                "Vehicles / launchers",
+                "Turrets & cannons",
+                "Ships",
+                "Buildings & structures",
+                "Flora & nature",
+                "Pickups",
+                "Other",
+            });
+
+            var sourceFiles = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var d in assets.Definitions.Values)
+            {
+                if (!string.IsNullOrEmpty(d.Source))
+                    sourceFiles.Add(Path.GetFileName(d.Source));
+            }
+            foreach (string src in sourceFiles)
+                categoryBox.Items.Add("File: " + src);
+            categoryBox.SelectedIndex = 0;
+
+            search = new TextBox { Dock = DockStyle.Fill };
+
+            filterPanel.Controls.Add(new Label { Text = "Category / file:", AutoSize = true, Padding = new Padding(0, 4, 0, 0) }, 0, 0);
+            filterPanel.Controls.Add(categoryBox, 1, 0);
+            filterPanel.Controls.Add(new Label { Text = "Search name:", AutoSize = true, Padding = new Padding(0, 4, 0, 0) }, 0, 1);
+            filterPanel.Controls.Add(search, 1, 1);
+            return filterPanel;
+        }
+
+        private static void BuildSceneryPreviewPane(
+            Control host, out PictureBox previewBox, out Label detailsLabel, out Button preview3dBtn)
+        {
+            previewBox = new PictureBox
+            {
+                Dock = DockStyle.Top,
+                Height = 190,
+                BackColor = Color.FromArgb(24, 30, 38),
+                SizeMode = PictureBoxSizeMode.Zoom,
+                BorderStyle = BorderStyle.FixedSingle,
+            };
+            detailsLabel = new Label
+            {
+                Dock = DockStyle.Fill,
+                Padding = new Padding(4, 8, 4, 4),
+                AutoEllipsis = true,
+            };
+            preview3dBtn = new Button
+            {
+                Text = "Open 3D Model Preview…",
+                Dock = DockStyle.Bottom,
+                Height = 28,
+                Enabled = false,
+            };
+            host.Controls.Add(detailsLabel);
+            host.Controls.Add(previewBox);
+            host.Controls.Add(preview3dBtn);
+        }
+
+        private static void UpdateSceneryPreview(
+            Assets assets,
+            string selected,
+            PictureBox previewBox,
+            Label detailsLabel,
+            Button preview3dBtn)
+        {
+            if (string.IsNullOrEmpty(selected))
+            {
+                previewBox.Image = null;
+                detailsLabel.Text = "Select an object to see its model preview and definition details.";
+                preview3dBtn.Enabled = false;
+                return;
+            }
+
+            var thumb = assets.Get(selected);
+            previewBox.Image = thumb?.Image;
+
+            if (assets.Definitions.TryGetValue(selected, out var def))
+            {
+                string srcFile = string.IsNullOrEmpty(def.Source) ? "(none)" : Path.GetFileName(def.Source);
+                string flags = "";
+                if (def.OnWater) flags += "FL_ONWATER ";
+                if (def.Hidden) flags += "FL_NODRAW ";
+                if (def.Additive) flags += "BLEND_ADD ";
+                if (flags.Length == 0) flags = "(none)";
+
+                detailsLabel.Text =
+                    "Name: " + def.Name + "\r\n" +
+                    "Category: " + GlTerrainWindow.ObjectCategory(def.Name) + "\r\n" +
+                    "Source: " + srcFile + "\r\n" +
+                    "Model: " + (def.Model.Length > 0 ? def.Model : "(none)") + "\r\n" +
+                    "Skin: " + (def.Skin.Length > 0 ? def.Skin : "(default)") + "\r\n" +
+                    "Script: " + (def.Script.Length > 0 ? def.Script : "(none)") + "\r\n" +
+                    "Attachments: " + def.Attachments.Count + "\r\n" +
+                    "Flags: " + flags;
+                preview3dBtn.Enabled = def.Model.Length > 0 && !def.Hidden && !def.Additive;
+            }
+            else
+            {
+                detailsLabel.Text =
+                    "Name: " + selected + "\r\n" +
+                    "Map prototype (not found in .obj files).";
+                preview3dBtn.Enabled = false;
+            }
+        }
+
+        private static void OpenScenery3dPreview(Form owner, Assets assets, string selected)
+        {
+            if (string.IsNullOrEmpty(selected)) return;
+            try
+            {
+                using (var viewer = new ModelViewer(assets, selected))
+                    viewer.ShowDialog(owner);
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(owner, ex.Message, "3D Model Preview");
+            }
+        }
+
+        private static void FilterSceneryList(
+            Assets assets,
+            string[] names,
+            string cat,
+            string query,
+            ListBox listBox,
+            Label countLabel,
+            Action updatePreview)
+        {
+            listBox.BeginUpdate();
+            try
+            {
+                listBox.Items.Clear();
+                foreach (string name in names)
+                {
+                    if (query.Length > 0 && name.IndexOf(query, StringComparison.OrdinalIgnoreCase) < 0)
+                        continue;
+
+                    if (cat.StartsWith("File: ", StringComparison.Ordinal))
+                    {
+                        string targetFile = cat.Substring(6);
+                        if (!assets.Definitions.TryGetValue(name, out var d)
+                            || !string.Equals(Path.GetFileName(d.Source), targetFile, StringComparison.OrdinalIgnoreCase))
+                            continue;
+                    }
+                    else if (cat != "All objects" && GlTerrainWindow.ObjectCategory(name) != cat)
+                    {
+                        continue;
+                    }
+
+                    listBox.Items.Add(name);
+                }
+
+                countLabel.Text = listBox.Items.Count + " / " + names.Length + " objects";
+                if (listBox.Items.Count > 0)
+                    listBox.SelectedIndex = 0;
+                else
+                    updatePreview();
+            }
+            finally
+            {
+                listBox.EndUpdate();
             }
         }
     }

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
@@ -758,7 +758,7 @@ routine r10 {
                     MinimumSize = new Size(450, 500),
                     StartPosition = FormStartPosition.Manual,
                     Location = new Point(120, 100),
-                    Font = new Font("Segoe UI", 9f),
+                    Font = EditorTheme.Font("Segoe UI", 9f),
                 })
                 {
                     var grid = new PropertyGrid
@@ -779,7 +779,7 @@ routine r10 {
                     {
                         Dock = DockStyle.Top,
                         AutoSize = true,
-                        Font = new Font("Segoe UI", 9f),
+                        Font = EditorTheme.Font("Segoe UI", 9f),
                         ForeColor = Color.FromArgb(40, 50, 70),
                         Text = "• X / Y coordinates move the waypoint center and shift both tangent handles.\r\n" +
                                "• Mode sets editor tangent constraints (1 = smooth mirrored handles, 0 = independent handles; ignored by the game engine at runtime).\r\n" +
@@ -898,7 +898,7 @@ routine r10 {
                     FormBorderStyle = FormBorderStyle.FixedDialog,
                     MaximizeBox = false,
                     MinimizeBox = false,
-                    Font = new Font("Segoe UI", 9f),
+                    Font = EditorTheme.Font("Segoe UI", 9f),
                 })
                 {
                     var flow = new FlowLayoutPanel
@@ -914,7 +914,7 @@ routine r10 {
                     {
                         Width = 430,
                         Height = 28,
-                        Font = new Font("Segoe UI", 9f, FontStyle.Bold),
+                        Font = EditorTheme.Font("Segoe UI", 9f, FontStyle.Bold),
                         Text = "3 objects selected. Active object: #39 cutter",
                     });
 
@@ -922,7 +922,7 @@ routine r10 {
                     {
                         Width = 430,
                         DropDownStyle = ComboBoxStyle.DropDownList,
-                        Font = new Font("Segoe UI", 9.5f),
+                        Font = EditorTheme.Font("Segoe UI", 9.5f),
                     };
                     operation.Items.AddRange(new object[]
                     {

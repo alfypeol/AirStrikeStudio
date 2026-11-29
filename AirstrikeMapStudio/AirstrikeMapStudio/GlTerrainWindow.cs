@@ -283,6 +283,8 @@ namespace AirstrikeStudio
         private bool animateWater;
         private double waterPhase;      // accumulated radians, wraps at 4π
         private long waterLastTickMs; // Environment.TickCount at last phase advance
+        private long lastCursorReadoutMs;
+        public event Action<int, int, int, bool> CursorGridChanged;
 
         /// <summary>
         /// When true, the water surface bobs up and down. Only cosmetic in the
@@ -316,6 +318,69 @@ namespace AirstrikeStudio
 
         /// <summary>Camera orbit distance in world units.</summary>
         public double Distance = 381.8376618;
+
+        // Cutscene Editor camera override & 3D path preview
+        public bool CutsceneCameraOverride;
+        public float CutsceneX, CutsceneY, CutsceneZ;
+        public float CutscenePitch = -45f, CutsceneYaw, CutsceneRoll, CutsceneFov = 60f;
+        public CutsceneFile CutscenePathPreview;
+        public int CutsceneSelectedKeyframe = -1;
+        public float CutsceneLetterboxAmount;
+        public float CutsceneFlashAlpha;
+        public float CutsceneFadeAlpha;
+
+        /// <summary>Captures the current 3D viewport camera into an exact engine-compatible CutsceneKeyframe.</summary>
+        public CutsceneKeyframe CaptureCutsceneKeyframe(float time)
+        {
+            if (CutsceneCameraOverride)
+            {
+                return new CutsceneKeyframe
+                {
+                    Time = time,
+                    X = CutsceneX,
+                    Y = CutsceneY,
+                    Z = CutsceneZ,
+                    Pitch = CutscenePitch,
+                    Yaw = CutsceneYaw,
+                    Roll = CutsceneRoll,
+                    Fov = CutsceneFov,
+                };
+            }
+            double headingRad = Heading * Math.PI / 180;
+            double pitchRad = Pitch * Math.PI / 180;
+            double cx = CenterX * MapWorld.TileSize + Math.Cos(headingRad) * Math.Cos(pitchRad) * Distance;
+            double cy = CenterY * MapWorld.TileSize + Math.Sin(headingRad) * Math.Cos(pitchRad) * Distance;
+            double cz = Math.Sin(pitchRad) * Distance;
+            return new CutsceneKeyframe
+            {
+                Time = time,
+                X = (float)Math.Round(cx, 1),
+                Y = (float)Math.Round(cy, 1),
+                Z = (float)Math.Round(cz, 1),
+                Pitch = (float)Math.Round(Pitch - 90.0, 1),
+                Yaw = 0f,
+                Roll = (float)Math.Round(-90.0 - Heading, 1),
+                Fov = 60f,
+            };
+        }
+
+        /// <summary>Moves the free orbit camera to match a CutsceneKeyframe so you can refine it interactively.</summary>
+        public void MoveOrbitToKeyframe(CutsceneKeyframe kf)
+        {
+            if (kf == null) return;
+            CutsceneCameraOverride = false;
+            Pitch = Math.Max(10.0, Math.Min(89.0, kf.Pitch + 90.0));
+            Heading = -90.0 - kf.Roll;
+            double pitchRad = Pitch * Math.PI / 180;
+            double headingRad = Heading * Math.PI / 180;
+            double sinP = Math.Max(0.15, Math.Sin(pitchRad));
+            Distance = Math.Max(40.0, kf.Z / sinP);
+            double tx = kf.X - Math.Cos(headingRad) * Math.Cos(pitchRad) * Distance;
+            double ty = kf.Y - Math.Sin(headingRad) * Math.Cos(pitchRad) * Distance;
+            CenterX = tx / MapWorld.TileSize;
+            CenterY = ty / MapWorld.TileSize;
+            Changed();
+        }
 
         // --- BOOKMARKS FIX ---
         // Moved this array here so it lives inside GlTerrainControl
@@ -844,7 +909,7 @@ namespace AirstrikeStudio
             {
                 for (int x = 0; x <= map.Width; x++)
                 {
-                    result.Positions.Add(new System.Windows.Media.Media3D.Point3D(x * 40, y * 40, z));
+                    result.Positions.Add(new System.Windows.Media.Media3D.Point3D(x * MapWorld.TileSize, y * MapWorld.TileSize, z));
                     result.TextureCoordinates.Add(new System.Windows.Point(x / 4.0, y / 4.0));
                 }
             }
@@ -978,22 +1043,35 @@ namespace AirstrikeStudio
             glMatrixMode(GL_PROJECTION);
             glLoadIdentity();
             double aspect = w > 0 && h > 0 ? (double)w / h : AspectRatio43;
-            double top = VerticalHalfFovTan * NearPlane;
+            double halfFovTan = CutsceneCameraOverride
+                ? Math.Tan(Math.Max(20.0, Math.Min(120.0, CutsceneFov)) * Math.PI / 360.0)
+                : VerticalHalfFovTan;
+            double top = halfFovTan * NearPlane;
             double right = top * aspect;
             glFrustum(-right, right, -top, top, NearPlane, FarPlane);
 
-            // ── Modelview: orbit camera around (CenterX, CenterY, 0) ─────
+            // ── Modelview: cutscene override OR orbit camera ─────────────
             glMatrixMode(GL_MODELVIEW);
             glLoadIdentity();
-            double headingRad = Heading * Math.PI / 180;
-            double pitchRad = Pitch * Math.PI / 180;
-            double cx = CenterX * 40 + Math.Cos(headingRad) * Math.Cos(pitchRad) * Distance;
-            double cy = CenterY * 40 + Math.Sin(headingRad) * Math.Cos(pitchRad) * Distance;
-            double cz = Math.Sin(pitchRad) * Distance;
+            if (CutsceneCameraOverride)
+            {
+                glRotatef(CutscenePitch, 1, 0, 0);
+                glRotatef(CutsceneYaw, 0, 1, 0);
+                glRotatef(CutsceneRoll, 0, 0, 1);
+                glTranslatef(-CutsceneX, -CutsceneY, -CutsceneZ);
+            }
+            else
+            {
+                double headingRad = Heading * Math.PI / 180;
+                double pitchRad = Pitch * Math.PI / 180;
+                double cx = CenterX * MapWorld.TileSize + Math.Cos(headingRad) * Math.Cos(pitchRad) * Distance;
+                double cy = CenterY * MapWorld.TileSize + Math.Sin(headingRad) * Math.Cos(pitchRad) * Distance;
+                double cz = Math.Sin(pitchRad) * Distance;
 
-            glRotatef((float)(Pitch - 90), 1, 0, 0);
-            glRotatef((float)(-90 - Heading), 0, 0, 1);
-            glTranslatef((float)-cx, (float)-cy, (float)-cz);
+                glRotatef((float)(Pitch - 90), 1, 0, 0);
+                glRotatef((float)(-90 - Heading), 0, 0, 1);
+                glTranslatef((float)-cx, (float)-cy, (float)-cz);
+            }
 
             // ── State: depth, fog, blending ─────────────────────────────
             glEnable(GL_DEPTH_TEST);
@@ -1028,12 +1106,15 @@ namespace AirstrikeStudio
 
                 glDisable(GL_ALPHA_TEST);
                 DrawSnapGrid();
+                DrawEncounterCorridor();      // GlNavigation.cs
+                DrawHoverHighlight();         // GlSelection.cs
                 DrawSelection();              // GlSelection.cs
                 DrawGizmo();                  // GlGizmo.cs
                 DrawRouteOverlay();           // GlRoutes.cs
                 DrawSculpt();                 // GlSculpt.cs
                 DrawTileCursor();             // GlTiles.cs
                 DrawSelectionBox();           // GlBox.cs
+                DrawCutsceneOverlay3DAnd2D(w, h);
             }
             catch (Exception ex)
             {
@@ -1087,13 +1168,13 @@ namespace AirstrikeStudio
             const float z = 4f;
             for (int x = minX; x <= maxX; x++)
             {
-                glVertex3f(x * 40f, minY * 40f, z);
-                glVertex3f(x * 40f, maxY * 40f, z);
+                glVertex3f(x * MapWorld.TileSizeF, minY * MapWorld.TileSizeF, z);
+                glVertex3f(x * MapWorld.TileSizeF, maxY * MapWorld.TileSizeF, z);
             }
             for (int y = minY; y <= maxY; y++)
             {
-                glVertex3f(minX * 40f, y * 40f, z);
-                glVertex3f(maxX * 40f, y * 40f, z);
+                glVertex3f(minX * MapWorld.TileSizeF, y * MapWorld.TileSizeF, z);
+                glVertex3f(maxX * MapWorld.TileSizeF, y * MapWorld.TileSizeF, z);
             }
             glEnd();
             glDisable(GL_BLEND);
@@ -1171,6 +1252,15 @@ namespace AirstrikeStudio
             MouseMove += OnViewportMouseMove;
             MouseWheel += OnViewportMouseWheel;
             MouseCaptureChanged += OnViewportMouseCaptureChanged;
+            MouseLeave += (s, e) =>
+            {
+                if (hoveredObjectIndex != -1)
+                {
+                    hoveredObjectIndex = -1;
+                    Invalidate();
+                }
+                CursorGridChanged?.Invoke(-1, -1, 0, false);
+            };
             KeyDown += OnViewportKeyDown;
         }
 
@@ -1408,7 +1498,7 @@ namespace AirstrikeStudio
                 if (SelectedIndex >= 0)
                 {
                     SyncPlacements(map.Clone());
-                    MessageBox.Show("Recalculated terrain height for selection.", "Ground Snap");
+                    (FindForm() as GlTerrainWindow)?.ShowToast("✔ Recalculated terrain height for selection.");
                 }
             }
             else if (e.KeyCode == Keys.R && (ModifierKeys & Keys.Control) == 0)
@@ -1541,7 +1631,48 @@ namespace AirstrikeStudio
                 if (!dragging || sculptCells != null) return;
             }
 
-            if (!dragging) return;
+            if (!dragging)
+            {
+                long nowReadout = inputClock.ElapsedMilliseconds;
+                if (nowReadout - lastCursorReadoutMs >= 65)
+                {
+                    lastCursorReadoutMs = nowReadout;
+                    if (CursorGridChanged != null && map != null)
+                    {
+                        if (GroundAt(e.X, e.Y, out Point3D hit))
+                        {
+                            int gx = MapWorld.SpawnGridX(hit.X);
+                            int gy = MapWorld.SpawnGridY(hit.Y);
+                            if (gx >= 0 && gx < map.Width && gy >= 0 && gy < map.Height)
+                            {
+                                int elev = (int)(map.Cells[gy * map.Width + gx] & 0xFFu);
+                                bool isWater = objectWaterZ.HasValue && TerrainZ(gx, gy) <= objectWaterZ.Value + 0.5;
+                                CursorGridChanged.Invoke(gx, gy, elev, isWater);
+                            }
+                            else
+                                CursorGridChanged.Invoke(-1, -1, 0, false);
+                        }
+                        else
+                            CursorGridChanged.Invoke(-1, -1, 0, false);
+                    }
+
+                    if (!TerrainMode && !TileMode && !PlacementPending && gizmoHover == GizmoPart.None)
+                    {
+                        int hoverHit = PickAt(e.X, e.Y);
+                        if (hoverHit != hoveredObjectIndex)
+                        {
+                            hoveredObjectIndex = hoverHit;
+                            Invalidate();
+                        }
+                    }
+                    else if (hoveredObjectIndex != -1)
+                    {
+                        hoveredObjectIndex = -1;
+                        Invalidate();
+                    }
+                }
+                return;
+            }
             if (!moved)
             {
                 if (Math.Abs(e.X - clickStart.X) + Math.Abs(e.Y - clickStart.Y) < 4)
@@ -1594,8 +1725,8 @@ namespace AirstrikeStudio
         public void PanByPixels(double dx, double dy)
         {
             double headingRad = Heading * Math.PI / 180;
-            double viewportHeight = Math.Max(1, Math.Min(ClientSize.Height, ClientSize.Width * 3.0 / 4));
-            double k = 2 * Distance * VerticalHalfFovTan / viewportHeight / 40;
+            double viewportHeight = Math.Max(1, ClientSize.Height);
+            double k = 2 * Distance * VerticalHalfFovTan / viewportHeight / MapWorld.TileSize;
             double forward = dy / Math.Max(0.1, Math.Sin(Pitch * Math.PI / 180));
             CenterX += (Math.Sin(headingRad) * dx - Math.Cos(headingRad) * forward) * k;
             CenterY += (-Math.Cos(headingRad) * dx - Math.Sin(headingRad) * forward) * k;
@@ -1697,8 +1828,9 @@ namespace AirstrikeStudio
 
                 Application.ApplicationExit += ReleaseGlRuntime;
             }
-            catch
+            catch (Exception logEx)
             {
+                AppLog.Warn(logEx);
                 // Optional mitigation. If it fails, the viewport still works;
                 // it just loses crash protection on certain drivers.
                 ReleaseGlRuntime(null, EventArgs.Empty);
@@ -1726,7 +1858,7 @@ namespace AirstrikeStudio
 
         public GlTerrainWindow(Map map, string name, string dataFolder, string environmentOverride = null)
         {
-            Font = new Font("Segoe UI", 9f);
+            Font = EditorTheme.Font("Segoe UI", 9f);
             Text = name + " — 3D map editor";
             // Set the window icon
             try

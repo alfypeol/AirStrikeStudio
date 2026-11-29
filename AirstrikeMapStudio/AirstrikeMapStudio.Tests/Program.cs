@@ -375,12 +375,29 @@ namespace AirstrikeMapStudio.Tests
                 {
                     Width = 1440,
                     Height = 900,
+                    DarkMode = true,
+                    TestMissionSlot = 3,
+                    TestTeleportEnabled = true,
+                    TestTeleportX = 18.5,
+                    TestTeleportY = 142.0,
                     Recent = new List<string> { "tank_flame", "jeep1" },
                     RecentMaps = new List<string> { @"E:\AirStrike3D\data\maps\level1.hsc", @"E:\AirStrike3D\data\maps\level2.hsc" }
                 };
+                p.SetTestGameExe(@"C:\Games\AirStrike3D\data", @"C:\Games\AirStrike3D\as3d_game.exe");
+                p.SetTestGameExe(@"C:\Games\GulfThunder\data", @"C:\Games\GulfThunder\as3d_game.exe");
                 p.Write(tmp);
 
                 var loaded = WorkspacePreferences.Read(tmp);
+                Check(loaded.DarkMode, "WorkspacePreferences DarkMode round-trip");
+                Check(loaded.TestMissionSlot == 3, "WorkspacePreferences TestMissionSlot round-trip");
+                Check(loaded.GetTestGameExe(@"C:\Games\AirStrike3D\data") == @"C:\Games\AirStrike3D\as3d_game.exe",
+                    "WorkspacePreferences per-folder TestGameExe AS3D round-trip");
+                Check(loaded.GetTestGameExe(@"C:\Games\GulfThunder\data") == @"C:\Games\GulfThunder\as3d_game.exe",
+                    "WorkspacePreferences per-folder TestGameExe Gulf Thunder isolated");
+                Check(loaded.GetTestGameExe(@"C:\Games\OtherGame\data") == "",
+                    "WorkspacePreferences unknown folder does not inherit another game's exe");
+                Check(loaded.TestTeleportEnabled && Math.Abs(loaded.TestTeleportX - 18.5) < 0.01 && Math.Abs(loaded.TestTeleportY - 142.0) < 0.01,
+                    "WorkspacePreferences TestTeleport round-trip");
                 Check(loaded.Recent.SequenceEqual(new[] { "tank_flame", "jeep1" }), "WorkspacePreferences Recent objects round-trip");
                 Check(loaded.RecentMaps.SequenceEqual(new[] { @"E:\AirStrike3D\data\maps\level1.hsc", @"E:\AirStrike3D\data\maps\level2.hsc" }),
                     "WorkspacePreferences RecentMaps round-trip");
@@ -389,6 +406,180 @@ namespace AirstrikeMapStudio.Tests
             {
                 if (File.Exists(tmp)) File.Delete(tmp);
             }
+        }
+
+        private static void RunThemeAndMapWorldTests()
+        {
+            var f1 = EditorTheme.Font("Segoe UI", 9f);
+            var f2 = EditorTheme.Font("segoe ui", 9.0f, System.Drawing.FontStyle.Regular);
+            var fBold = EditorTheme.Font("Segoe UI", 9f, System.Drawing.FontStyle.Bold);
+            Check(ReferenceEquals(f1, f2), "EditorTheme.Font caches identical family/size/style");
+            Check(!ReferenceEquals(f1, fBold), "EditorTheme.Font distinguishes bold vs regular");
+            Check(ReferenceEquals(EditorTheme.UiRegular, f1), "EditorTheme.UiRegular uses shared cache");
+
+            Check(Math.Abs(MapWorld.GridToWorld(16.0) - 640.0) < 1e-9, "MapWorld.GridToWorld(16) == 640");
+            Check(Math.Abs(MapWorld.WorldToGrid(640.0) - 16.0) < 1e-9, "MapWorld.WorldToGrid(640) == 16");
+            Check(Math.Abs(MapWorld.GridToWorldF(12f) - 480f) < 1e-5f, "MapWorld.GridToWorldF(12) == 480f");
+            Check(MapWorld.SpawnGridX(MapWorld.SpawnX(14)) == 14, "MapWorld SpawnX/SpawnGridX round-trip");
+            Check(MapWorld.SpawnGridY(MapWorld.SpawnY(95)) == 95, "MapWorld SpawnY/SpawnGridY round-trip");
+            Check(MapWorld.RouteGridY(MapWorld.RouteY(95)) == 95, "MapWorld RouteY/RouteGridY round-trip");
+
+            string tmpDir = Path.Combine(Path.GetTempPath(), "as3d_launch_test_" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(Path.Combine(tmpDir, "data"));
+            string fakeOas = Path.Combine(tmpDir, "as3d_game.exe");
+            string fakeLegacy = Path.Combine(tmpDir, "AirStrike3D.exe");
+            File.WriteAllBytes(fakeOas, new byte[] { 0 });
+            File.WriteAllBytes(fakeLegacy, new byte[] { 0 });
+            try
+            {
+                var oasPsi = TestGameLauncher.StartInfo(Path.Combine(tmpDir, "data"), fakeOas, missionSlot: 2, godMode: true,
+                    startGrid: new System.Drawing.PointF(16.5f, 120f), testMissionMode: true);
+                Check(oasPsi.Arguments.Contains("--level 3")
+                      && oasPsi.Arguments.Contains("--test-mission")
+                      && oasPsi.Arguments.Contains("--god")
+                      && oasPsi.Arguments.Contains("--start-grid 16.5,120"),
+                    "TestGameLauncher.StartInfo builds OpenAirStrike CLI flags with teleport & test-mission");
+
+                var legacyPsi = TestGameLauncher.StartInfo(Path.Combine(tmpDir, "data"), fakeLegacy, missionSlot: 2, godMode: true,
+                    startGrid: new System.Drawing.PointF(16.5f, 120f), testMissionMode: true);
+                Check(string.IsNullOrEmpty(legacyPsi.Arguments),
+                    "TestGameLauncher.StartInfo passes no OpenAirStrike CLI flags to legacy AirStrike3D.exe");
+            }
+            finally
+            {
+                try { Directory.Delete(tmpDir, true); } catch { }
+            }
+        }
+
+        private static void RunTerrainHeightGridAndChecksTests()
+        {
+            var grid = new TerrainHeightGrid();
+            Check(!grid.TryGet(0, 0, out _), "TerrainHeightGrid empty returns false");
+
+            var data = new double[4 * 3];
+            for (int i = 0; i < data.Length; i++) data[i] = double.NaN;
+            data[0 * 4 + 0] = 12.5;
+            data[2 * 4 + 3] = -45.25;
+            grid.Set(data, originX: -2, originY: 10, gridWidth: 4, gridHeight: 3);
+
+            Check(grid.TryGet(-2, 10, out double z0) && Math.Abs(z0 - 12.5) < 1e-9,
+                "TerrainHeightGrid returns exact value at negative origin");
+            Check(grid.TryGet(1, 12, out double z1) && Math.Abs(z1 + 45.25) < 1e-9,
+                "TerrainHeightGrid returns exact value at far corner");
+            Check(!grid.TryGet(-1, 10, out _), "TerrainHeightGrid treats NaN cell as missing");
+            Check(!grid.TryGet(-3, 10, out _), "TerrainHeightGrid rejects x < minX");
+            Check(!grid.TryGet(2, 10, out _), "TerrainHeightGrid rejects x >= minX + width");
+            Check(!grid.TryGet(-2, 9, out _), "TerrainHeightGrid rejects y < minY");
+            Check(!grid.TryGet(-2, 13, out _), "TerrainHeightGrid rejects y >= minY + height");
+
+            // Structured decompiler -> compiler round-trip with control flow + compound ops
+            const string richSrc =
+                "slots 20;\r\n" +
+                "entry main = r0;\r\n" +
+                "var float v16 = 0;\r\n" +
+                "routine r0 {\r\n" +
+                "    v16 = 1;\r\n" +
+                "    while (v16 < 5) {\r\n" +
+                "        if (v16 == 3) {\r\n" +
+                "            v16 += 2;\r\n" +
+                "        } else {\r\n" +
+                "            v16 += 1;\r\n" +
+                "        }\r\n" +
+                "    }\r\n" +
+                "    return;\r\n" +
+                "}\r\n";
+
+            var compiled = ScrFile.CompileSource(richSrc);
+            string decompiled = compiled.DecompileToSource();
+            var recompiled = ScrFile.CompileSource(decompiled);
+            Check(compiled.Build().SequenceEqual(recompiled.Build()),
+                "ScrFile DecompileToSource -> CompileSource byte-exact round-trip with if/else/while");
+
+            // MapChecks.Run null-map guard
+            var nullIssues = MapChecks.Run(null, "", "", null);
+            Check(nullIssues.Count == 1 && nullIssues[0].Severity == "Error",
+                "MapChecks.Run reports Error when map is null");
+
+            // ScriptEditorHints: C-Source & ASM routine/label parsing
+            const string cSample =
+                "slots 16;\r\n" +
+                "routine r0 /* init */ {\r\n" +
+                "    return;\r\n" +
+                "}\r\n" +
+                "routine helper_patrol {\r\n" +
+                "    return;\r\n" +
+                "}\r\n";
+            var cRoutines = ScriptEditorHints.ParseRoutines(cSample, isAsm: false);
+            Check(cRoutines.Count == 2
+                  && cRoutines[0].Item1.Contains("r0 [init]") && cRoutines[0].Item2 == 2
+                  && cRoutines[1].Item1.Contains("helper_patrol") && cRoutines[1].Item2 == 5,
+                "ScriptEditorHints.ParseRoutines parses C-Source routines and role comments");
+
+            const string asmSample =
+                ".entry E0 L0 ; init\r\n" +
+                ".entry E1 L4 ; main\r\n" +
+                ".code\r\n" +
+                "L0:\r\n" +
+                "    RETURN 0, 0, 0\r\n" +
+                "L4:\r\n" +
+                "    END 0, 0, 0\r\n";
+            var asmLabels = ScriptEditorHints.ParseRoutines(asmSample, isAsm: true);
+            Check(asmLabels.Count == 2
+                  && asmLabels[0].Item1.Contains("L0 [init]") && asmLabels[0].Item2 == 4
+                  && asmLabels[1].Item1.Contains("L4 [main]") && asmLabels[1].Item2 == 6,
+                "ScriptEditorHints.ParseRoutines parses ASM labels and annotates .entry roles");
+
+            // ScriptEditorHints: enclosing call detection + active param index + nested parens + quoted comma
+            string callLine = "    Shoot(\"p_wpn,1\", \"tag_gun\", vec_add(v1, v2, v3))";
+            int posArg0 = callLine.IndexOf("\"p_wpn", StringComparison.Ordinal) + 2;
+            int posArg1 = callLine.IndexOf("\"tag_gun", StringComparison.Ordinal) + 2;
+            int posArg2 = callLine.IndexOf("vec_add", StringComparison.Ordinal) + 2;
+            int posInnerArg1 = callLine.IndexOf("v2", StringComparison.Ordinal);
+
+            Check(ScriptEditorHints.TryFindCallOrSymbol(callLine, posArg0, out string fn0, out int p0) && fn0 == "Shoot" && p0 == 0,
+                "ScriptEditorHints detects arg 0 inside Shoot(...) with comma in quotes");
+            Check(ScriptEditorHints.TryFindCallOrSymbol(callLine, posArg1, out string fn1, out int p1) && fn1 == "Shoot" && p1 == 1,
+                "ScriptEditorHints detects arg 1 inside Shoot(...)");
+            Check(ScriptEditorHints.TryFindCallOrSymbol(callLine, posArg2, out string fn2, out int p2) && fn2 == "Shoot" && p2 == 2,
+                "ScriptEditorHints detects arg 2 inside Shoot(...)");
+            Check(ScriptEditorHints.TryFindCallOrSymbol(callLine, posInnerArg1, out string fnIn, out int pIn) && fnIn == "vec_add" && pIn == 1,
+                "ScriptEditorHints detects inner nested call vec_add arg 1");
+
+            var shootBuiltin = EngineBuiltinCatalog.Find("Shoot");
+            string tip = ScriptEditorHints.FormatCallTip(shootBuiltin, 1);
+            Check(tip.Contains("»tagName«") && tip.Contains("[AS3D]"),
+                "ScriptEditorHints.FormatCallTip highlights active parameter");
+
+            // PlacedObjectSearch (Ctrl+F Quick Find) tests
+            var searchMap = new Map
+            {
+                Width = 32,
+                Height = 128,
+            };
+            searchMap.Types.AddRange(new[] { "tank_small_green", "helic3_big_black", "turret_laser" });
+            searchMap.Drops.Add("item_health");
+            searchMap.Objects.Add(new Placement { Type = 0, X = 10, Y = 20, Setting6 = 2, Setting7 = 1, Script = "" });
+            var routed = new Placement { Type = 1, X = 15, Y = 50, Script = "scripts\\custom_boss.scr" };
+            routed.Route.Add(new Waypoint { X = 15, Y = 40 });
+            searchMap.Objects.Add(routed);
+            searchMap.Objects.Add(new Placement { Type = 2, X = 40, Y = 10, Script = "" }); // out of bounds (X >= 32)
+
+            Check(PlacedObjectSearch.Filter(searchMap, "", PlacedObjectFilterMode.All).Count == 3,
+                "PlacedObjectSearch returns all 3 objects on empty query");
+            Check(PlacedObjectSearch.Filter(searchMap, "custom_boss", PlacedObjectFilterMode.All).Select(m => m.Index).SequenceEqual(new[] { 1 }),
+                "PlacedObjectSearch matches script override substring");
+            Check(PlacedObjectSearch.Filter(searchMap, "item_health", PlacedObjectFilterMode.All).Select(m => m.Index).SequenceEqual(new[] { 0 }),
+                "PlacedObjectSearch matches drop item name");
+            Check(PlacedObjectSearch.Filter(searchMap, "#2", PlacedObjectFilterMode.All).Select(m => m.Index).SequenceEqual(new[] { 2 }),
+                "PlacedObjectSearch matches #index");
+            Check(PlacedObjectSearch.Filter(searchMap, "", PlacedObjectFilterMode.WithRoute).Select(m => m.Index).SequenceEqual(new[] { 1 }),
+                "PlacedObjectSearch filters WithRoute");
+            Check(PlacedObjectSearch.Filter(searchMap, "", PlacedObjectFilterMode.WithScriptOverride).Select(m => m.Index).SequenceEqual(new[] { 1 }),
+                "PlacedObjectSearch filters WithScriptOverride");
+            Check(PlacedObjectSearch.Filter(searchMap, "", PlacedObjectFilterMode.WithDropItem).Select(m => m.Index).SequenceEqual(new[] { 0 }),
+                "PlacedObjectSearch filters WithDropItem");
+            Check(PlacedObjectSearch.Filter(searchMap, "", PlacedObjectFilterMode.OutOfBounds).Select(m => m.Index).SequenceEqual(new[] { 2 }),
+                "PlacedObjectSearch filters OutOfBounds");
         }
 
         [STAThread]
@@ -402,6 +593,8 @@ namespace AirstrikeMapStudio.Tests
             RunPickRayViewportTests();
             RunScrCompilerAndEdgeCaseTests();
             RunWorkspacePreferencesTests();
+            RunThemeAndMapWorldTests();
+            RunTerrainHeightGridAndChecksTests();
             RunMapRoundTripTests();
             RunScriptRoundTripTests();
 

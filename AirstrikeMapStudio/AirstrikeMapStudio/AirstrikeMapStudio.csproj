@@ -83,6 +83,10 @@
     <Compile Include="AssemblyTests.cs" />
     <Compile Include="Assets.cs" />
     <Compile Include="EditorHelp.cs" />
+    <Compile Include="EditorTheme.cs" />
+    <Compile Include="FindPlacedObjectsDialog.cs">
+      <SubType>Form</SubType>
+    </Compile>
     <Compile Include="GlAircraft.cs">
       <SubType>Component</SubType>
     </Compile>
@@ -186,6 +190,13 @@
     <Compile Include="GlTerrainWindow.ScriptStudio.cs" />
     <Compile Include="ScenePickIndex.cs" />
     <Compile Include="ScrFile.cs" />
+    <Compile Include="ScriptCodeEditor.cs">
+      <SubType>Component</SubType>
+    </Compile>
+    <Compile Include="CutsceneFile.cs" />
+    <Compile Include="CutsceneEditorDialog.cs">
+      <SubType>Form</SubType>
+    </Compile>
     <Compile Include="ScriptStudioDialog.cs">
       <SubType>Form</SubType>
     </Compile>
