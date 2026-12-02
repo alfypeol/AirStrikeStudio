@@ -71,7 +71,9 @@
     <Reference Include="System.Data" />
     <Reference Include="System.Deployment" />
     <Reference Include="System.Drawing" />
+    <Reference Include="System.IO.Compression.FileSystem" />
     <Reference Include="System.Net.Http" />
+    <Reference Include="System.Web.Extensions" />
     <Reference Include="System.Windows.Forms" />
     <Reference Include="System.Xml" />
     <Reference Include="WindowsBase" />
@@ -79,11 +81,22 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="AppLog.cs" />
+    <Compile Include="AppUpdater.cs" />
     <Compile Include="Assembly.cs" />
     <Compile Include="AssemblyTests.cs" />
     <Compile Include="Assets.cs" />
     <Compile Include="EditorHelp.cs" />
     <Compile Include="EditorTheme.cs" />
+    <Compile Include="FolderPicker.cs" />
+    <Compile Include="ViewFrustum.cs" />
+    <Compile Include="PrefabStamp.cs" />
+    <Compile Include="TerrainRegionStamp.cs" />
+    <Compile Include="EncounterStatsDialog.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="UpdateDialog.cs">
+      <SubType>Form</SubType>
+    </Compile>
     <Compile Include="FindPlacedObjectsDialog.cs">
       <SubType>Form</SubType>
     </Compile>

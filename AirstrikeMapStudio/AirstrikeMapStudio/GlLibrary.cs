@@ -15,6 +15,8 @@ namespace AirstrikeStudio
         public byte PendingFacing;
         private uint pendingDisplayList;
         private string pendingListName;
+        private string pendingRuleName;
+        private int pendingRuleValue = AircraftHeightTerrain;
         private bool pendingHover;
         private int pendingX, pendingY;
 
@@ -95,8 +97,6 @@ namespace AirstrikeStudio
             if (!assets.Definitions.ContainsKey(name) && !map.Types.Contains(name))
                 throw new InvalidOperationException(
                     "Choose a known object definition or map prototype.");
-
-            ObjectModel(assets, name, out string _);
 
             if (clone >= map.Objects.Count || clone < -1)
                 throw new ArgumentOutOfRangeException(nameof(clone));
@@ -198,12 +198,16 @@ namespace AirstrikeStudio
             if (objectWaterZ.HasValue && waterObjects.Contains(name))
                 return objectWaterZ.Value;
 
-            var assets = GetAssets();
-            var dummy = new Placement { X = (short)x, Y = (short)y };
-            string note = "";
-            int rule = AircraftRule(assets, dummy, name, ref note);
-            if (rule == AircraftHeightFlying) return 100;
-            if (rule == AircraftHeightLanding) return TerrainZ(x, y) + 7;
+            if (!string.Equals(pendingRuleName, name, StringComparison.OrdinalIgnoreCase))
+            {
+                var assets = GetAssets();
+                var dummy = new Placement { X = (short)x, Y = (short)y };
+                string note = "";
+                pendingRuleValue = AircraftRule(assets, dummy, name, ref note);
+                pendingRuleName = name;
+            }
+            if (pendingRuleValue == AircraftHeightFlying) return 100;
+            if (pendingRuleValue == AircraftHeightLanding) return TerrainZ(x, y) + 7;
 
             return TerrainZ(x, y);
         }

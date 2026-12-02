@@ -672,16 +672,11 @@ namespace AirstrikeStudio
 
             AddAction(actions, "Terrain folder…", () =>
             {
-                using (var d = new FolderBrowserDialog
+                if (FolderPicker.ShowDialog(this, "Choose a terrain texture folder", Path.Combine(dataFolder, "textures"), out string pickedTexDir))
                 {
-                    Description = "Choose a terrain texture folder",
-                    SelectedPath = Path.Combine(dataFolder, "textures"),
-                })
-                    if (d.ShowDialog(this) == DialogResult.OK)
-                    {
-                        settings.TextureFolder = MissionSettings.RelativePath(dataFolder, d.SelectedPath);
-                        grid.Refresh();
-                    }
+                    settings.TextureFolder = MissionSettings.RelativePath(dataFolder, pickedTexDir);
+                    grid.Refresh();
+                }
             });
 
             AddAction(actions, "Water texture…", () =>

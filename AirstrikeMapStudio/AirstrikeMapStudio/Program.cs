@@ -54,6 +54,16 @@ namespace AirstrikeStudio
                 Application.SetCompatibleTextRenderingDefault(false);
                 Application.ThreadException += (s, e) => MessageBox.Show(
                     e.Exception.ToString(), "Editor error — save a copy and report this message");
+
+                if (args.Length > 0 && (args[0].Equals("--script-studio", StringComparison.OrdinalIgnoreCase)
+                    || (args.Length == 1 && args[0].EndsWith(".scr", StringComparison.OrdinalIgnoreCase) && File.Exists(args[0]))))
+                {
+                    string[] scriptArgs = args[0].Equals("--script-studio", StringComparison.OrdinalIgnoreCase)
+                        ? args.Skip(1).ToArray()
+                        : args;
+                    return RunStandaloneScriptStudio(scriptArgs);
+                }
+
                 Application.Run(new Studio());
                 return 0;
             }
@@ -67,6 +77,95 @@ namespace AirstrikeStudio
                 MessageBox.Show(e.ToString(), "Airstrike Map Studio");
                 return 1;
             }
+        }
+
+        private static string ResolveDataRoot(string explicitData, string scriptPath)
+        {
+            Func<string, string> normalize = dir =>
+            {
+                if (string.IsNullOrWhiteSpace(dir) || !Directory.Exists(dir)) return null;
+                if (Directory.Exists(Path.Combine(dir, "objects"))) return dir;
+                string sub = Path.Combine(dir, "data");
+                if (Directory.Exists(Path.Combine(sub, "objects"))) return sub;
+                if (Directory.Exists(Path.Combine(dir, "scripts"))) return dir;
+                return null;
+            };
+
+            string found = normalize(explicitData);
+            if (found != null) return found;
+
+            // Walk upward from the target .scr file looking for a data folder
+            if (!string.IsNullOrWhiteSpace(scriptPath))
+            {
+                try
+                {
+                    var di = new DirectoryInfo(Path.GetDirectoryName(Path.GetFullPath(scriptPath)) ?? "");
+                    while (di != null)
+                    {
+                        found = normalize(di.FullName);
+                        if (found != null) return found;
+                        di = di.Parent;
+                    }
+                }
+                catch { }
+            }
+
+            // Fallback: check local working directory or exe directory
+            found = normalize(Environment.CurrentDirectory) ?? normalize(AppDomain.CurrentDomain.BaseDirectory);
+            return found;
+        }
+
+        private static int RunStandaloneScriptStudio(string[] args)
+        {
+            string explicitData = null;
+            string scriptPath = null;
+            for (int i = 0; i < args.Length; i++)
+            {
+                if ((args[i].Equals("--data", StringComparison.OrdinalIgnoreCase) || args[i].Equals("-d", StringComparison.OrdinalIgnoreCase))
+                    && i + 1 < args.Length)
+                {
+                    explicitData = args[++i];
+                }
+                else if (!args[i].StartsWith("-"))
+                {
+                    scriptPath = args[i];
+                }
+            }
+
+            string dataRoot = ResolveDataRoot(explicitData, scriptPath);
+            if (dataRoot == null && string.IsNullOrEmpty(scriptPath))
+            {
+                if (FolderPicker.ShowDialog(
+                    null,
+                    "Select AirStrike game folder or data folder (Cancel to open an empty Script Studio)",
+                    "",
+                    out string pickedDir))
+                {
+                    dataRoot = ResolveDataRoot(pickedDir, null) ?? pickedDir;
+                }
+            }
+
+            using (var assets = new Assets())
+            {
+                if (!string.IsNullOrEmpty(dataRoot))
+                {
+                    if (Directory.Exists(Path.Combine(dataRoot, "objects")))
+                        assets.Open(dataRoot);
+                    else
+                        assets.Root = dataRoot;
+                }
+
+                string initialScript = !string.IsNullOrEmpty(scriptPath) && File.Exists(scriptPath)
+                    ? Path.GetFullPath(scriptPath)
+                    : scriptPath;
+
+                using (var dlg = new ScriptStudioDialog(assets, null, null, initialScript))
+                {
+                    dlg.StartPosition = FormStartPosition.CenterScreen;
+                    Application.Run(dlg);
+                }
+            }
+            return 0;
         }
 
         private static void Assert(bool condition, string message)

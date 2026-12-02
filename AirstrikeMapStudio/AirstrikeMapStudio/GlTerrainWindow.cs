@@ -160,6 +160,7 @@ namespace AirstrikeStudio
         [DllImport("opengl32.dll")] private static extern void glDeleteLists(uint list, int range);
 
         [DllImport("opengl32.dll")] private static extern void glReadPixels(int x, int y, int w, int h, uint format, uint type, byte[] pixels);
+        [DllImport("opengl32.dll")] private static extern void glGetDoublev(uint pname, double[] parameters);
         [DllImport("opengl32.dll")] private static extern void glFinish();
 
         // ═════════════════════════════════════════════════════════════════
@@ -183,6 +184,8 @@ namespace AirstrikeStudio
         private const uint GL_MODELVIEW = 0x1700;
         private const uint GL_PROJECTION = 0x1701;
         private const uint GL_TEXTURE = 0x1702;
+        private const uint GL_MODELVIEW_MATRIX = 0x0BA6;
+        private const uint GL_PROJECTION_MATRIX = 0x0BA7;
 
         private const uint GL_FOG_MODE = 0x0B65;
         private const uint GL_FOG_START = 0x0B63;
@@ -265,10 +268,31 @@ namespace AirstrikeStudio
 
         private IntPtr deviceContext;       // HDC returned by GetDC(Handle)
         private IntPtr glContext;           // HGLRC returned by wglCreateContext
+        private sealed class SceneryChunk
+        {
+            public uint DisplayList;
+            public double MinX, MinY, MinZ;
+            public double MaxX, MaxY, MaxZ;
+            public int ModelCount;
+        }
+
+        private const int SceneryChunkTiles = 8; // 8x8 tiles (320x320 world units) per culling cell
+
         private uint displayList;           // glGenLists(1): terrain + tile overlays
-        private uint sceneryDisplayList;    // glGenLists(1): placed objects
+        private readonly List<SceneryChunk> sceneryChunks = new List<SceneryChunk>();
         private uint waterDisplayList;      // glGenLists(1): water surface
         private uint waterMotionList;       // glGenLists(1): the water wave matrix animation
+        private readonly double[] projMatrixBuf = new double[16];
+        private readonly double[] modelViewMatrixBuf = new double[16];
+        private ViewFrustum currentFrustum;
+
+        /// <summary>When true, off-screen scenery chunks and context routes are skipped each frame.</summary>
+        public bool FrustumCulling = true;
+
+        public int LastVisibleSceneryChunks { get; private set; }
+        public int LastCulledSceneryChunks { get; private set; }
+        public int LastVisibleSceneryModels { get; private set; }
+        public int LastCulledSceneryModels { get; private set; }
         private System.Windows.Media.Imaging.BitmapSource fallbackBitmap;
         private string glError;             // once set, every OnPaint throws it (see Render)
 
@@ -604,7 +628,7 @@ namespace AirstrikeStudio
                 textures.Clear();
                 cursorTexture = 0;
                 displayList = 0;
-                sceneryDisplayList = 0;
+                sceneryChunks.Clear();
                 waterDisplayList = 0;
                 pendingDisplayList = 0;
                 pendingListName = null;
@@ -832,34 +856,108 @@ namespace AirstrikeStudio
                 throw new Exception("OpenGL terrain scene error " + err);
         }
 
+        private void DeleteSceneryChunks()
+        {
+            for (int i = 0; i < sceneryChunks.Count; i++)
+            {
+                if (sceneryChunks[i].DisplayList != 0)
+                    glDeleteLists(sceneryChunks[i].DisplayList, 1);
+            }
+            sceneryChunks.Clear();
+        }
+
         private void BuildSceneryList(HashSet<System.Windows.Media.Media3D.Model3D> excluded = null)
         {
-            if (sceneryDisplayList != 0)
-                glDeleteLists(sceneryDisplayList, 1);
-            sceneryDisplayList = glGenLists(1);
-            if (sceneryDisplayList == 0)
-                throw new Exception("Scenery display list unavailable");
+            DeleteSceneryChunks();
+
+            double chunkWorldSize = SceneryChunkTiles * MapWorld.TileSize;
+            var buckets = new Dictionary<long, List<System.Windows.Media.Media3D.GeometryModel3D>>();
 
             foreach (var model in sceneryIds.Keys)
             {
                 if (excluded != null && excluded.Contains(model)) continue;
                 EnsureModelTexture(model.Material as System.Windows.Media.Media3D.DiffuseMaterial);
+
+                var b = model.Bounds;
+                double cx = b.IsEmpty ? 0.0 : b.X + b.SizeX * 0.5;
+                double cy = b.IsEmpty ? 0.0 : b.Y + b.SizeY * 0.5;
+                int bx = (int)Math.Floor(cx / chunkWorldSize);
+                int by = (int)Math.Floor(cy / chunkWorldSize);
+                long key = ((long)bx << 32) | (uint)by;
+
+                if (!buckets.TryGetValue(key, out var list))
+                {
+                    list = new List<System.Windows.Media.Media3D.GeometryModel3D>();
+                    buckets[key] = list;
+                }
+                list.Add(model);
             }
 
-            glNewList(sceneryDisplayList, GL_COMPILE);
-            foreach (var model in sceneryIds.Keys)
+            foreach (var bucket in buckets.Values)
             {
-                if (excluded != null && excluded.Contains(model)) continue;
-                EmitModel(model, isWater: false);
+                uint glList = glGenLists(1);
+                if (glList == 0)
+                    throw new Exception("Scenery display list unavailable");
+
+                var unionBounds = System.Windows.Media.Media3D.Rect3D.Empty;
+                glNewList(glList, GL_COMPILE);
+                for (int i = 0; i < bucket.Count; i++)
+                {
+                    var model = bucket[i];
+                    var b = model.Bounds;
+                    if (!b.IsEmpty)
+                        unionBounds.Union(b);
+                    EmitModel(model, isWater: false);
+                }
+                glDepthMask(1);
+                glDisable(GL_BLEND);
+                glDisable(GL_POLYGON_OFFSET_FILL);
+                glEndList();
+
+                const double pad = 1.0;
+                sceneryChunks.Add(new SceneryChunk
+                {
+                    DisplayList = glList,
+                    MinX = unionBounds.IsEmpty ? -1e9 : unionBounds.X - pad,
+                    MinY = unionBounds.IsEmpty ? -1e9 : unionBounds.Y - pad,
+                    MinZ = unionBounds.IsEmpty ? -1e9 : unionBounds.Z - pad,
+                    MaxX = unionBounds.IsEmpty ?  1e9 : unionBounds.X + unionBounds.SizeX + pad,
+                    MaxY = unionBounds.IsEmpty ?  1e9 : unionBounds.Y + unionBounds.SizeY + pad,
+                    MaxZ = unionBounds.IsEmpty ?  1e9 : unionBounds.Z + unionBounds.SizeZ + pad,
+                    ModelCount = bucket.Count,
+                });
             }
-            glDepthMask(1);
-            glDisable(GL_BLEND);
-            glDisable(GL_POLYGON_OFFSET_FILL);
-            glEndList();
 
             uint err = glGetError();
             if (err != 0)
                 throw new Exception("OpenGL scenery scene error " + err);
+        }
+
+        private void DrawSceneryChunks()
+        {
+            int visChunks = 0, culledChunks = 0;
+            int visModels = 0, culledModels = 0;
+            bool cull = FrustumCulling && currentFrustum.IsValid;
+
+            for (int i = 0; i < sceneryChunks.Count; i++)
+            {
+                var c = sceneryChunks[i];
+                if (cull && !currentFrustum.IntersectsAabb(c.MinX, c.MinY, c.MinZ, c.MaxX, c.MaxY, c.MaxZ))
+                {
+                    culledChunks++;
+                    culledModels += c.ModelCount;
+                    continue;
+                }
+                if (c.DisplayList != 0)
+                    glCallList(c.DisplayList);
+                visChunks++;
+                visModels += c.ModelCount;
+            }
+
+            LastVisibleSceneryChunks = visChunks;
+            LastCulledSceneryChunks = culledChunks;
+            LastVisibleSceneryModels = visModels;
+            LastCulledSceneryModels = culledModels;
         }
 
         private uint BuildObjectList(int objectId)
@@ -1073,6 +1171,10 @@ namespace AirstrikeStudio
                 glTranslatef((float)-cx, (float)-cy, (float)-cz);
             }
 
+            glGetDoublev(GL_PROJECTION_MATRIX, projMatrixBuf);
+            glGetDoublev(GL_MODELVIEW_MATRIX, modelViewMatrixBuf);
+            currentFrustum = ViewFrustum.FromMatrices(projMatrixBuf, modelViewMatrixBuf);
+
             // ── State: depth, fog, blending ─────────────────────────────
             glEnable(GL_DEPTH_TEST);
             glDisable(GL_CULL_FACE);
@@ -1098,7 +1200,7 @@ namespace AirstrikeStudio
             {
                 UpdateWaterMotion();
                 if (displayList != 0)        glCallList(displayList);
-                if (sceneryDisplayList != 0) glCallList(sceneryDisplayList);
+                DrawSceneryChunks();
                 if (waterDisplayList != 0)   glCallList(waterDisplayList);
                 DrawDraggedObject();          // GlDrag.cs
                 DrawDraggedGizmoObject();     // GlGizmo.cs
@@ -1736,7 +1838,7 @@ namespace AirstrikeStudio
         {
             if (slot < 0 || slot >= 5) return;
             bookmarks[slot] = new double[] { CenterX, CenterY, Heading, Pitch, Distance };
-            MessageBox.Show("Saved camera bookmark " + (slot + 1), "Bookmark");
+            (FindForm() as GlTerrainWindow)?.ShowToast("✔ Saved camera bookmark " + (slot + 1));
         }
 
         public bool JumpToBookmark(int slot)

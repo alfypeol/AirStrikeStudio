@@ -1,4 +1,4 @@
-﻿namespace AirstrikeStudio
+namespace AirstrikeStudio
 {
     /// <summary>
     /// Conversions between map-grid coordinates and world-space coordinates.

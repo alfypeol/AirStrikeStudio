@@ -396,7 +396,7 @@ namespace AirstrikeStudio
                 Text = "0.00s / 0.00s",
                 AutoSize = true,
                 Margin = new Padding(12, 7, 12, 0),
-                Font = new Font("Consolas", 10f, FontStyle.Bold),
+                Font = EditorTheme.Font("Consolas", 10f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(255, 198, 92),
             };
             cameraReadout = new Label
@@ -443,7 +443,7 @@ namespace AirstrikeStudio
                 TextAlign = ContentAlignment.MiddleCenter,
                 BackColor = Color.FromArgb(18, 20, 26),
                 ForeColor = Color.FromArgb(255, 170, 90),
-                Font = new Font("Segoe UI", 9.5f, FontStyle.Bold),
+                Font = EditorTheme.Font("Segoe UI", 9.5f, FontStyle.Bold),
                 Text = "Free Camera Mode — Fly to any angle and click '+ Capture Keyframe from Camera'",
             };
 

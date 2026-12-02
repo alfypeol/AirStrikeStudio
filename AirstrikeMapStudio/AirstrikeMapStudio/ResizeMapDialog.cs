@@ -68,6 +68,7 @@ namespace AirstrikeStudio
 
             AcceptButton = apply;
             CancelButton = cancel;
+            EditorTheme.ApplyToDialog(this);
         }
     }
 }

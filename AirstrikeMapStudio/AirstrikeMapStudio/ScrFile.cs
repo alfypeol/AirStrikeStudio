@@ -32,10 +32,11 @@ namespace AirstrikeStudio
         private static readonly Dictionary<int, string> OpNames = new Dictionary<int, string>
         {
             { 0x00, "END" }, { 0x01, "MUL" }, { 0x02, "DIV" }, { 0x03, "ADD" }, { 0x04, "SUB" },
-            { 0x05, "BAND" }, { 0x07, "OR" }, { 0x08, "AND" }, { 0x09, "EQ" }, { 0x0A, "NE" },
+            { 0x05, "BAND" }, { 0x06, "BOR" }, { 0x07, "OR" }, { 0x08, "AND" }, { 0x09, "EQ" }, { 0x0A, "NE" },
             { 0x0B, "GT" }, { 0x0C, "LT" }, { 0x0D, "GE" }, { 0x0E, "LE" }, { 0x0F, "NOT" },
             { 0x10, "NEG" }, { 0x11, "MOV" }, { 0x12, "LOAD" }, { 0x13, "ENTER" }, { 0x14, "LEAVE" },
-            { 0x18, "RETURN" }, { 0x1A, "JZ" }, { 0x1B, "JMP" }, { 0x1C, "CALL" }, { 0x1D, "CALLP" },
+            { 0x15, "ALLOC" }, { 0x16, "NOP16" }, { 0x17, "NOP17" },
+            { 0x18, "RETURN" }, { 0x19, "JNZ" }, { 0x1A, "JZ" }, { 0x1B, "JMP" }, { 0x1C, "CALL" }, { 0x1D, "CALLP" },
             { 0x1E, "PUSHF" },
         };
 
@@ -44,7 +45,7 @@ namespace AirstrikeStudio
 
         private static readonly HashSet<int> BinaryOps = new HashSet<int>
         {
-            0x01, 0x02, 0x03, 0x04, 0x05, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E,
+            0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E,
         };
 
         private static readonly HashSet<string> ReturnFuncs = new HashSet<string>(StringComparer.Ordinal)
@@ -379,6 +380,7 @@ namespace AirstrikeStudio
                 case 0x10: return new[] { "val", "raw", "slot" };
                 case 0x11: return new[] { "slot", "val", "raw" };
                 case 0x12: return new[] { "slot", "raw", "slot" };
+                case 0x19:
                 case 0x1A: return new[] { "slot", "rel", "raw" };
                 case 0x1B: return new[] { "rel", "raw", "raw" };
                 case 0x1C:
@@ -423,7 +425,7 @@ namespace AirstrikeStudio
             {
                 var ins = Code[i];
                 int low = ins.Item1 & 0xFF;
-                if (low == 0x1A && i + ins.Item3 >= 0 && i + ins.Item3 <= n) targets.Add(i + ins.Item3);
+                if ((low == 0x19 || low == 0x1A) && i + ins.Item3 >= 0 && i + ins.Item3 <= n) targets.Add(i + ins.Item3);
                 if (low == 0x1B && i + ins.Item2 >= 0 && i + ins.Item2 <= n) targets.Add(i + ins.Item2);
                 if ((low == 0x1C || low == 0x1D) && ins.Item2 >= 0 && ins.Item2 <= n) targets.Add(ins.Item2);
             }

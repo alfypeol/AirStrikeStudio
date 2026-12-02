@@ -223,6 +223,8 @@ namespace AirstrikeStudio
                 RefreshResults();
                 searchBox.Focus();
             };
+
+            EditorTheme.ApplyToDialog(this);
         }
 
         private void HandleSearchKeyDown(KeyEventArgs e)

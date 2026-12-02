@@ -38,6 +38,19 @@ Map Studio offers full dual-engine support with zero configuration required. It 
 
 ---
 
+## What's New in v1.4.0
+
+- **One-Click GitHub Auto-Updater (`Help → Check for Updates…`)**: Checks GitHub Releases silently in the background on startup (with a non-intrusive `⬆ Update` badge when a new release is available) and downloads, verifies, and installs updates automatically while preserving your preferences and recovery backups.
+- **3D Viewport Frustum Culling & Chunked Scenery**: Spatial 8×8-tile scenery chunks and 6-plane frustum culling keep panning and orbiting smooth even on dense missions.
+- **Zero-Freeze Async Object Library**: Background asset loading and debounced preview rendering remove micro-freezes when clicking rapidly through units.
+- **Reusable Prefab Stamps (`.as3dstamp`) & Mirror/Flip (`Ctrl+Alt+H` / `Ctrl+Alt+V`)**: Save multi-object encounters (with routes and facing) as reusable stamps and mirror selections horizontally or vertically.
+- **Terrain + Tile Region Copy / Paste**: Copy terrain patches centered on the camera and paste Heights+Tiles, Heights only, or Tiles only.
+- **Corridor Scroll Preview (`F8`), In-Game Camera Presets, & Encounter Stats**: Preview level pacing at AirStrike's real 42 u/s scroll speed, switch between `Camera 1–4` in-game angles, and analyze enemy density along the Y-corridor with click-to-jump navigation.
+- **Modern Windows UX**: Native Windows 10/11 Dark Title Bars, Explorer-style folder picker, collapsible Inspector (`F9`), named Undo/Redo history, drag-and-drop `.hsc`/`.scr` opening, and toast-first feedback.
+- **Cleaner OpenAirStrike v0.5.0 Runtime**: Bundled `as3d_game.exe` now uses native Desktop OpenGL 3.3 Core with zero ANGLE DLLs required.
+
+---
+
 ## Key Features
 
 ### 1. Authentic 3D OpenGL Viewport
@@ -155,6 +168,8 @@ bin\x86\Release\AirstrikeMapStudio.exe --self-test "C:\Path\To\AirStrike"
 | `F4` | Script Studio (.scr editor) | `Ctrl + D` | Interactive Duplicate Stamp |
 | `F5` | Map Checks & Diagnostics | `Del` | Delete Selected Object(s) |
 | `F6` | **Playtest Map (Dual-Engine Runner)** | `F7` | **Verify Map Integrity (Headless)** |
+| `F8` | **Corridor Scroll Preview (42 u/s)** | `F9` | **Toggle / Collapse Inspector Panel** |
+| `Ctrl + Alt + H` | Mirror Selection Horizontally | `Ctrl + Alt + V` | Mirror Selection Vertically |
 
 ### Script Studio (.scr IDE)
 | Shortcut | Function | Shortcut | Function |
@@ -175,8 +190,6 @@ bin\x86\Release\AirstrikeMapStudio.exe --self-test "C:\Path\To\AirStrike"
   - Try the web-playable version at [propaint.github.io/openairstrike](https://propaint.github.io/openairstrike/).
 - **DivoGames**:
   - The original creators of the classic arcade helicopter trilogy: *AirStrike 3D* (2002), *AirStrike II* (2003), and *AirStrike II: Gulf Thunder* (2004).
-- **Google ANGLE Project**:
-  - Providing the Direct3D 11 backend and hardware-accelerated OpenGL ES rendering pipeline across modern Windows machines.
 
 ---
 

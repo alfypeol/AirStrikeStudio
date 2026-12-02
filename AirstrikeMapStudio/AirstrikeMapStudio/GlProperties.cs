@@ -124,8 +124,22 @@ namespace AirstrikeStudio
             RefreshInspector();
         }
 
+        private bool inspectorRefreshPending;
+
+        private void RefreshInspectorIfPending()
+        {
+            if (inspectorRefreshPending)
+                RefreshInspector();
+        }
+
         private void RefreshInspector()
         {
+            if (sidebarTabs != null && sidebarTabs.SelectedIndex != 0)
+            {
+                inspectorRefreshPending = true;
+                return;
+            }
+            inspectorRefreshPending = false;
             propertyDraft = Preview.SelectedDraft();
             objectProperties.SelectedObject = Preview.DescribeDraft(propertyDraft, inspectorAssets);
             objectProperties.Enabled = propertyDraft != null

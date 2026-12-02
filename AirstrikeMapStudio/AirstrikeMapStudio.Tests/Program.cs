@@ -582,6 +582,204 @@ namespace AirstrikeMapStudio.Tests
                 "PlacedObjectSearch filters OutOfBounds");
         }
 
+        private static void RunViewFrustumTests()
+        {
+            // 1. Default/invalid frustum conservatively accepts all geometry
+            ViewFrustum invalid = default;
+            Check(!invalid.IsValid, "Default ViewFrustum has IsValid == false");
+            Check(invalid.IntersectsAabb(-1000, -1000, -1000, 1000, 1000, 1000),
+                "Invalid ViewFrustum conservatively passes AABB test");
+
+            // 2. Standard OpenGL perspective glFrustum(-1, 1, -1, 1, near=1, far=100), identity modelview (looking down -Z)
+            double near = 1.0, far = 100.0;
+            double[] proj = new double[16];
+            proj[0] = 1.0;                                 // 2*near / (right - left) = 2/2
+            proj[5] = 1.0;                                 // 2*near / (top - bottom) = 2/2
+            proj[10] = -(far + near) / (far - near);
+            proj[11] = -1.0;
+            proj[14] = -(2.0 * far * near) / (far - near);
+
+            double[] identity = new double[16];
+            identity[0] = 1; identity[5] = 1; identity[10] = 1; identity[15] = 1;
+
+            var frustum = ViewFrustum.FromMatrices(proj, identity);
+            Check(frustum.IsValid, "ViewFrustum.FromMatrices produces valid frustum");
+            Check(frustum.ContainsPoint(0, 0, -10), "Point directly ahead at z=-10 is inside frustum");
+            Check(!frustum.ContainsPoint(0, 0, 5), "Point behind camera at z=+5 is outside frustum");
+            Check(!frustum.ContainsPoint(0, 0, -150), "Point beyond far plane at z=-150 is outside frustum");
+
+            Check(frustum.IntersectsAabb(-2, -2, -12, 2, 2, -8),
+                "AABB centered ahead at z=-10 intersects frustum");
+            Check(!frustum.IntersectsAabb(-2, -2, 5, 2, 2, 10),
+                "AABB completely behind camera is culled");
+            Check(!frustum.IntersectsAabb(-2, -2, -200, 2, 2, -150),
+                "AABB completely beyond far plane is culled");
+            Check(!frustum.IntersectsAabb(30, -2, -12, 40, 2, -8),
+                "AABB far to the right of FOV is culled");
+            Check(frustum.IntersectsAabb(-15, -1, -12, -5, 1, -8),
+                "AABB straddling left frustum plane is kept");
+
+            Check(frustum.IntersectsSphere(0, 0, -10, 2),
+                "Sphere ahead of camera intersects frustum");
+            Check(!frustum.IntersectsSphere(25, 0, -10, 2),
+                "Sphere outside right plane is culled");
+            Check(frustum.IntersectsSphere(0, 0, 0, 2),
+                "Sphere straddling near plane is kept");
+
+            // 3. Translated modelview (camera at (500, 1000, 0) looking down -Z -> translate(-500, -1000, 0))
+            double[] mv = (double[])identity.Clone();
+            mv[12] = -500.0;
+            mv[13] = -1000.0;
+            var moved = ViewFrustum.FromMatrices(proj, mv);
+            Check(moved.IntersectsAabb(495, 995, -25, 505, 1005, -15),
+                "Translated camera sees AABB directly in front of it");
+            Check(!moved.IntersectsAabb(-5, -5, -25, 5, 5, -15),
+                "Translated camera culls AABB left behind at world origin");
+        }
+
+        private static void RunMirrorAndPrefabTests()
+        {
+            // MirrorFacing tests (12 steps = 30 deg CCW each)
+            Check(GlTerrainControl.MirrorFacing(0, horizontal: true) == 6, "MirrorFacing H: 0 -> 6");
+            Check(GlTerrainControl.MirrorFacing(3, horizontal: true) == 3, "MirrorFacing H: 3 (North) stays 3");
+            Check(GlTerrainControl.MirrorFacing(9, horizontal: true) == 9, "MirrorFacing H: 9 (South) stays 9");
+            Check(GlTerrainControl.MirrorFacing(2, horizontal: true) == 4, "MirrorFacing H: 2 -> 4");
+            Check(GlTerrainControl.MirrorFacing(0, horizontal: false) == 0, "MirrorFacing V: 0 (East) stays 0");
+            Check(GlTerrainControl.MirrorFacing(3, horizontal: false) == 9, "MirrorFacing V: 3 (North) -> 9 (South)");
+            Check(GlTerrainControl.MirrorFacing(2, horizontal: false) == 10, "MirrorFacing V: 2 -> 10");
+
+            // PrefabStamp Capture -> Serialize -> Parse -> cross-map StampInto
+            var srcMap = new Map { Width = 32, Height = 128 };
+            srcMap.Types.AddRange(new[] { "tank_small_green", "helic3_big_black" });
+            srcMap.Drops.Add("item_weapon_up");
+
+            var objA = new Placement { Type = 0, X = 10, Y = 20, Setting6 = 2, Setting7 = 1, Link = -1, Script = "scripts\\custom\\escort.scr" };
+            objA.Route.Add(new Waypoint { X = 12, Y = 16, Mode = 1, AX = 11.5f, AY = 17.5f, BX = 12.5f, BY = 15.5f, Value = 1.5f });
+            var objB = new Placement { Type = 1, X = 14, Y = 24, Setting6 = 8, Setting7 = 0, Link = -1, Script = "" };
+            srcMap.Objects.Add(objA);
+            srcMap.Objects.Add(objB);
+
+            var captured = PrefabStamp.Capture(srcMap, new[] { 0, 1 }, "Escort Pair");
+            Check(captured.Name == "Escort Pair" && captured.Entries.Count == 2, "PrefabStamp.Capture captures both objects");
+            Check(captured.Entries[0].Dx == -2 && captured.Entries[0].Dy == -2, "PrefabStamp.Capture computes relative offset from centroid");
+            Check(captured.Entries[0].DropName == "item_weapon_up", "PrefabStamp.Capture resolves drop item name");
+
+            string serialized = captured.Serialize();
+            var parsed = PrefabStamp.Parse(serialized);
+            Check(parsed.Name == "Escort Pair" && parsed.Entries.Count == 2, "PrefabStamp.Parse round-trips name and entry count");
+            Check(parsed.Entries[0].Script == "scripts\\custom\\escort.scr", "PrefabStamp.Parse unescapes script path backslashes");
+            Check(parsed.Entries[0].Route.Count == 1 && parsed.Entries[0].Route[0].X == 0 && parsed.Entries[0].Route[0].Y == -6,
+                "PrefabStamp.Parse preserves relative waypoint coordinates");
+
+            var dstMap = new Map { Width = 32, Height = 128 };
+            dstMap.Types.Add("building_bunker"); // different type indices than srcMap!
+            int[] stamped = parsed.StampInto(dstMap, 20, 60);
+            Check(stamped.Length == 2 && dstMap.Objects.Count == 2, "PrefabStamp.StampInto appends both objects");
+            Check(dstMap.Types[dstMap.Objects[0].Type] == "tank_small_green", "StampInto resolves type name on target map");
+            Check(dstMap.Types[dstMap.Objects[1].Type] == "helic3_big_black", "StampInto resolves second type name on target map");
+            Check(dstMap.Objects[0].X == 18 && dstMap.Objects[0].Y == 58, "StampInto places first object at target + delta");
+            Check(dstMap.Objects[1].X == 22 && dstMap.Objects[1].Y == 62, "StampInto places second object at target + delta");
+            Check(dstMap.Objects[0].Setting7 == 1 && dstMap.Drops[0] == "item_weapon_up", "StampInto registers drop item on target map");
+            Check(dstMap.Objects[0].Route.Count == 1 && dstMap.Objects[0].Route[0].X == 20 && dstMap.Objects[0].Route[0].Y == 54,
+                "StampInto shifts Bézier waypoint coordinates to target origin");
+        }
+
+        private static void RunEncounterStatsAndTerrainRegionTests()
+        {
+            // EncounterStatsAnalyzer
+            var m = new Map { Width = 32, Height = 160 };
+            m.Types.AddRange(new[] { "helic3_big_black", "tank_small_green", "ship_cruiser", "boss1_main", "item_star", "tree_pine" });
+            m.Drops.Add("item_health");
+            m.Objects.Add(new Placement { Type = 0, X = 10, Y = 10, Setting7 = 1 });
+            var routedTank = new Placement { Type = 1, X = 12, Y = 15, Script = "scripts\\custom.scr" };
+            routedTank.Route.Add(new Waypoint { X = 12, Y = 25 });
+            m.Objects.Add(routedTank);
+            m.Objects.Add(new Placement { Type = 2, X = 14, Y = 80 });
+            m.Objects.Add(new Placement { Type = 3, X = 16, Y = 150 });
+            m.Objects.Add(new Placement { Type = 4, X = 15, Y = 40 });
+            m.Objects.Add(new Placement { Type = 5, X = 50, Y = 10 }); // out of bounds scenery
+
+            var report = EncounterStatsAnalyzer.Analyze(m, null, sliceCount: 8);
+            Check(report.TotalObjects == 6, "EncounterStats counts all 6 objects");
+            Check(report.AirCount == 1 && report.GroundCount == 1 && report.NavalCount == 1 && report.BossCount == 1,
+                "EncounterStats classifies air, ground, naval, and boss units");
+            Check(report.CombatTotal == 4 && report.PickupCount == 1 && report.SceneryCount == 1,
+                "EncounterStats totals combat, pickups, and scenery");
+            Check(report.RoutedCount == 1 && report.ScriptOverrideCount == 1 && report.DropCarrierCount == 1 && report.OutOfBoundsCount == 1,
+                "EncounterStats tracks routed, script overrides, drop carriers, and OOB");
+            Check(report.Slices.Count == 8 && report.PeakCombatSliceCount == 2 && report.EmptyCombatSlices == 5,
+                "EncounterStats builds Y-corridor slices and detects peak/quiet bands");
+
+            // TerrainRegionStamp
+            var tmap = new Map { Width = 16, Height = 16, Cells = new uint[16 * 16] };
+            for (int y = 0; y < 16; y++)
+                for (int x = 0; x < 16; x++)
+                    tmap.Cells[y * 16 + x] = (uint)(((y * 16 + x) << 8) | 10u);
+
+            // Paint a distinct 2x2 patch at (2..3, 2..3)
+            tmap.Cells[2 * 16 + 2] = (0x1234u << 8) | 99u;
+            tmap.Cells[2 * 16 + 3] = (0x1235u << 8) | 88u;
+            tmap.Cells[3 * 16 + 2] = (0x1236u << 8) | 77u;
+            tmap.Cells[3 * 16 + 3] = (0x1237u << 8) | 66u;
+
+            var stamp = TerrainRegionStamp.CaptureCentered(tmap, 3, 3, 2, 2);
+            Check(stamp.Width == 2 && stamp.Height == 2 && stamp.Cells[0] == ((0x1234u << 8) | 99u),
+                "TerrainRegionStamp.CaptureCentered captures exact 2x2 cell words");
+
+            // Paste heights + tiles at (10, 10) -> writes (9..10, 9..10)
+            var dstCells = (uint[])tmap.Cells.Clone();
+            int changedBoth = stamp.PasteInto(dstCells, 16, 16, 10, 10, copyHeights: true, copyTiles: true);
+            Check(changedBoth == 4 && dstCells[9 * 16 + 9] == ((0x1234u << 8) | 99u),
+                "TerrainRegionStamp.PasteInto copies both heights and tiles");
+
+            // Paste heights only at (12, 12) -> preserves existing tiles, copies height byte
+            uint origTile = tmap.Cells[11 * 16 + 11] & TerrainRegionStamp.TileMask;
+            int changedH = stamp.PasteInto(dstCells, 16, 16, 12, 12, copyHeights: true, copyTiles: false);
+            Check(changedH == 4 && (dstCells[11 * 16 + 11] & TerrainRegionStamp.HeightMask) == 99u
+                  && (dstCells[11 * 16 + 11] & TerrainRegionStamp.TileMask) == origTile,
+                "TerrainRegionStamp.PasteInto heights-only preserves target tile bits");
+
+            // Paste tiles only at (14, 14) -> preserves existing height byte, copies tile bits
+            uint origH = tmap.Cells[13 * 16 + 13] & TerrainRegionStamp.HeightMask;
+            int changedT = stamp.PasteInto(dstCells, 16, 16, 14, 14, copyHeights: false, copyTiles: true);
+            Check(changedT == 4 && (dstCells[13 * 16 + 13] & TerrainRegionStamp.TileMask) == (0x1234u << 8)
+                  && (dstCells[13 * 16 + 13] & TerrainRegionStamp.HeightMask) == origH,
+                "TerrainRegionStamp.PasteInto tiles-only preserves target height bits");
+        }
+
+        private static void RunAutoUpdaterTests()
+        {
+            Check(AppUpdater.ParseVersion("v1.4.0") == new Version(1, 4, 0, 0), "AppUpdater.ParseVersion strips leading v");
+            Check(AppUpdater.ParseVersion("2.1.3-beta.1") == new Version(2, 1, 3, 0), "AppUpdater.ParseVersion strips prerelease suffix");
+            Check(AppUpdater.ParseVersion("not-a-version") == null, "AppUpdater.ParseVersion rejects invalid tag");
+
+            Check(AppUpdater.IsNewerVersion(new Version(1, 4, 0, 0), new Version(1, 4, 1, 0)), "AppUpdater.IsNewerVersion detects patch bump");
+            Check(AppUpdater.IsNewerVersion(new Version(1, 4, 0, 0), new Version(1, 5, 0, 0)), "AppUpdater.IsNewerVersion detects minor bump");
+            Check(!AppUpdater.IsNewerVersion(new Version(1, 4, 0, 0), new Version(1, 4, 0, 0)), "AppUpdater.IsNewerVersion false on equal");
+            Check(!AppUpdater.IsNewerVersion(new Version(1, 4, 0, 0), new Version(1, 3, 9, 0)), "AppUpdater.IsNewerVersion false on older");
+
+            string sampleJson = @"{
+                ""tag_name"": ""v1.5.0"",
+                ""name"": ""AirStrike Map Studio v1.5.0"",
+                ""body"": ""- Auto updater\n- Faster viewport"",
+                ""html_url"": ""https://github.com/alfypeol/AirStrikeStudio/releases/tag/v1.5.0"",
+                ""assets"": [
+                    { ""name"": ""notes.txt"", ""size"": 123, ""browser_download_url"": ""https://example.com/notes.txt"" },
+                    { ""name"": ""AirStrikeMapStudio_v1.5.0_src.zip"", ""size"": 500000, ""browser_download_url"": ""https://example.com/src.zip"" },
+                    { ""name"": ""AirStrikeMapStudio_v1.5.0_x86.zip"", ""size"": 16500000, ""browser_download_url"": ""https://example.com/x86.zip"" }
+                ]
+            }";
+            var rel = AppUpdater.ParseReleaseJson(sampleJson);
+            Check(rel != null && rel.TagName == "v1.5.0" && rel.Version == new Version(1, 5, 0, 0),
+                "AppUpdater.ParseReleaseJson parses tag and version");
+            Check(rel != null && rel.AssetName == "AirStrikeMapStudio_v1.5.0_x86.zip" && rel.DownloadUrl == "https://example.com/x86.zip" && rel.AssetSizeBytes == 16500000,
+                "AppUpdater.ParseReleaseJson prefers x86 zip asset");
+
+            string bat = AppUpdater.BuildUpdaterBatchScript(12345, @"C:\Temp\stage\extracted", @"C:\Apps\AS3D", @"C:\Temp\stage");
+            Check(bat.Contains("set \"PID=12345\"") && bat.Contains("xcopy") && bat.Contains("AirstrikeMapStudio.exe") && bat.Contains("rmdir /S /Q"),
+                "AppUpdater.BuildUpdaterBatchScript generates wait/copy/relaunch/cleanup script");
+        }
+
         [STAThread]
         private static int Main(string[] args)
         {
@@ -595,6 +793,10 @@ namespace AirstrikeMapStudio.Tests
             RunWorkspacePreferencesTests();
             RunThemeAndMapWorldTests();
             RunTerrainHeightGridAndChecksTests();
+            RunViewFrustumTests();
+            RunMirrorAndPrefabTests();
+            RunEncounterStatsAndTerrainRegionTests();
+            RunAutoUpdaterTests();
             RunMapRoundTripTests();
             RunScriptRoundTripTests();
 

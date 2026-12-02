@@ -20,6 +20,7 @@ namespace AirstrikeStudio
         bool dirty;
         byte[] saved;
         List<byte[]> undo = new List<byte[]>(), redo = new List<byte[]>();
+        List<string> undoLabels = new List<string>(), redoLabels = new List<string>();
 
         // ── UI controls ─────────────────────────────────────────────────
         ToolStripStatusLabel status = new ToolStripStatusLabel();
@@ -365,6 +366,8 @@ namespace AirstrikeStudio
                 dirty = false;
                 undo.Clear();
                 redo.Clear();
+                undoLabels.Clear();
+                redoLabels.Clear();
 
                 var parent = Directory.GetParent(path);
                 if (parent != null && parent.Parent != null
@@ -420,15 +423,15 @@ namespace AirstrikeStudio
 
         void PickAssets()
         {
-            using (var d = new FolderBrowserDialog
+            if (FolderPicker.ShowDialog(
+                this,
+                "Select the game's data folder (contains objects, models, maps, textures)",
+                assets?.Root ?? "",
+                out string pickedDataDir))
             {
-                Description = "Select the game's data folder (contains objects, models, maps, textures)",
-            })
-                if (d.ShowDialog() == DialogResult.OK)
-                {
-                    LoadAssets(d.SelectedPath);
-                    RefreshAll(true);
-                }
+                LoadAssets(pickedDataDir);
+                RefreshAll(true);
+            }
         }
 
         void LoadAssets(string path)
@@ -523,6 +526,9 @@ namespace AirstrikeStudio
                         () => VerifyCurrentMapHeadless(viewer));
                     viewer.ConnectDocumentState(() => dirty);
                     viewer.ConnectUndoCounts(() => undo.Count, () => redo.Count);
+                    viewer.ConnectUndoLabels(
+                        () => undoLabels.Count > 0 ? undoLabels[undoLabels.Count - 1] : "",
+                        () => redoLabels.Count > 0 ? redoLabels[redoLabels.Count - 1] : "");
                     viewer.ConnectRecoveryStatus(() => recoveryStatus);
                     viewer.ConnectNewDocument(() => CreateNewDocument(viewer));
                     viewer.ConnectMissionSettings(() => EditMissionSettings(viewer));
@@ -536,7 +542,7 @@ namespace AirstrikeStudio
                             Edit(() =>
                             {
                                 map.Resize(dialog.NewWidth, dialog.NewHeight, dialog.FillHeight);
-                            });
+                            }, $"Resize map ({dialog.NewWidth}x{dialog.NewHeight})");
                             mapInfo.Text = "Loaded: " + (file.Length == 0 ? "Untitled" : Path.GetFileName(file)) +
                                            " (" + map.Width + "x" + map.Height + ")";
                             status.Text = "Map resized to " + map.Width + "x" + map.Height;
@@ -578,40 +584,46 @@ namespace AirstrikeStudio
 
             preview.CommitGroup = draft =>
             {
-                Edit(() => { map = Map.Load(draft.Bytes()); testSelected = -1; });
+                string lbl = string.IsNullOrWhiteSpace(preview.PendingUndoLabel) ? "Group edit" : preview.PendingUndoLabel;
+                preview.PendingUndoLabel = null;
+                Edit(() => { map = Map.Load(draft.Bytes()); testSelected = -1; }, lbl);
                 moveUndo = Math.Min(80, moveUndo + 1);
                 moveRedo = 0;
                 return map;
             };
             preview.CommitTerrain = cells =>
             {
-                Edit(() => { map.Cells = (uint[])cells.Clone(); });
+                string lbl = string.IsNullOrWhiteSpace(preview.PendingUndoLabel) ? "Edit terrain / tiles" : preview.PendingUndoLabel;
+                preview.PendingUndoLabel = null;
+                Edit(() => { map.Cells = (uint[])cells.Clone(); }, lbl);
                 moveUndo = Math.Min(80, moveUndo + 1);
                 moveRedo = 0;
                 return map;
             };
             preview.CommitReplace = (index, name) =>
             {
-                Edit(() => { map.Objects[index].Type = map.TypeId(name); testSelected = index; });
+                Edit(() => { map.Objects[index].Type = map.TypeId(name); testSelected = index; }, "Replace with " + name);
                 moveUndo = Math.Min(80, moveUndo + 1);
                 moveRedo = 0;
                 return map;
             };
             preview.CommitMove = (index, x, y, routes) =>
             {
+                string objName = index >= 0 && index < map.Objects.Count ? map.Types[map.Objects[index].Type] : "object";
                 Edit(() =>
                 {
                     var target = map.Objects[index];
                     target.Shift(x - target.X, y - target.Y, routes);
                     testSelected = index;
-                });
+                }, "Move " + objName);
                 moveUndo = Math.Min(80, moveUndo + 1);
                 moveRedo = 0;
                 return map;
             };
             preview.CommitRotation = (index, facing) =>
             {
-                Edit(() => { map.Objects[index].Setting6 = facing; testSelected = index; });
+                string objName = index >= 0 && index < map.Objects.Count ? map.Types[map.Objects[index].Type] : "object";
+                Edit(() => { map.Objects[index].Setting6 = facing; testSelected = index; }, "Rotate " + objName);
                 moveUndo = Math.Min(80, moveUndo + 1);
                 moveRedo = 0;
                 return map;
@@ -645,14 +657,15 @@ namespace AirstrikeStudio
                     RecentObjects.Remove(name);
                     RecentObjects.Insert(0, name);
                     if (RecentObjects.Count > 5) RecentObjects.RemoveAt(5);
-                });
+                }, (clone >= 0 ? "Clone " : "Place ") + name);
                 moveUndo = Math.Min(80, moveUndo + 1);
                 moveRedo = 0;
                 return map;
             };
             preview.CommitDelete = index =>
             {
-                Edit(() => { map.Objects.RemoveAt(index); testSelected = -1; });
+                string objName = index >= 0 && index < map.Objects.Count ? map.Types[map.Objects[index].Type] : "object";
+                Edit(() => { map.Objects.RemoveAt(index); testSelected = -1; }, "Delete " + objName);
                 moveUndo = Math.Min(80, moveUndo + 1);
                 moveRedo = 0;
                 return map;
@@ -660,7 +673,8 @@ namespace AirstrikeStudio
             preview.CommitProperties = (index, draft) =>
             {
                 Bounds(draft.X, draft.Y);
-                Edit(() => { map.Objects[index] = draft.Clone(); testSelected = index; });
+                string objName = index >= 0 && index < map.Objects.Count ? map.Types[map.Objects[index].Type] : "object";
+                Edit(() => { map.Objects[index] = draft.Clone(); testSelected = index; }, "Edit " + objName);
                 moveUndo = Math.Min(80, moveUndo + 1);
                 moveRedo = 0;
                 return map;
@@ -669,14 +683,20 @@ namespace AirstrikeStudio
             preview.RedoMove = () => { if (moveRedo > 0) { Redo(); moveRedo--; moveUndo++; } return map; };
         }
 
-        void PushUndo(byte[] b)
+        void PushUndo(byte[] b, string label = "Edit")
         {
             undo.Add(b);
-            if (undo.Count > 80) undo.RemoveAt(0);
+            undoLabels.Add(string.IsNullOrWhiteSpace(label) ? "Edit" : label);
+            if (undo.Count > 80)
+            {
+                undo.RemoveAt(0);
+                undoLabels.RemoveAt(0);
+            }
             redo.Clear();
+            redoLabels.Clear();
         }
 
-        void Edit(Action a)
+        void Edit(Action a, string label = "Edit")
         {
             if (map == null) return;
             byte[] before = map.Bytes();
@@ -693,7 +713,7 @@ namespace AirstrikeStudio
             }
             if (!Equal(before, map.Bytes()))
             {
-                PushUndo(before);
+                PushUndo(before, label);
                 dirty = true;
             }
             RefreshAll(false);
@@ -702,7 +722,10 @@ namespace AirstrikeStudio
         void Undo()
         {
             if (map == null || undo.Count == 0) return;
+            string lbl = undoLabels.Count > 0 ? undoLabels[undoLabels.Count - 1] : "Edit";
+            if (undoLabels.Count > 0) undoLabels.RemoveAt(undoLabels.Count - 1);
             redo.Add(map.Bytes());
+            redoLabels.Add(lbl);
             byte[] b = undo[undo.Count - 1];
             undo.RemoveAt(undo.Count - 1);
             Restore(b);
@@ -711,7 +734,10 @@ namespace AirstrikeStudio
         void Redo()
         {
             if (map == null || redo.Count == 0) return;
+            string lbl = redoLabels.Count > 0 ? redoLabels[redoLabels.Count - 1] : "Edit";
+            if (redoLabels.Count > 0) redoLabels.RemoveAt(redoLabels.Count - 1);
             undo.Add(map.Bytes());
+            undoLabels.Add(lbl);
             byte[] b = redo[redo.Count - 1];
             redo.RemoveAt(redo.Count - 1);
             Restore(b);

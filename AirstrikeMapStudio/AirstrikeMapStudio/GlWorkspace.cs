@@ -9,7 +9,127 @@ namespace AirstrikeStudio
 {
     public sealed partial class GlTerrainWindow
     {
+        private SplitContainer workspaceSplit;
+        private ToolStripMenuItem menuToggleInspector;
+        private ToolStripMenuItem menuCorridorScroll;
+        private ToolStripMenuItem menuUpdateBadge;
+        private ReleaseInfo cachedAvailableUpdate;
+        private bool startupUpdateCheckScheduled;
+        private Timer corridorScrollTimer;
+        private DateTime corridorScrollLastTick;
         private SplitContainer inspectorDetailsSplit;
+
+        public bool CorridorScrollActive => corridorScrollTimer != null && corridorScrollTimer.Enabled;
+
+        public void ToggleCorridorScroll()
+        {
+            if (Preview == null || Preview.Map == null) return;
+            if (corridorScrollTimer == null)
+            {
+                corridorScrollTimer = new Timer { Interval = 30 };
+                corridorScrollTimer.Tick += (s, e) =>
+                {
+                    if (IsDisposed || Preview == null || Preview.Map == null)
+                    {
+                        corridorScrollTimer.Stop();
+                        return;
+                    }
+                    var now = DateTime.UtcNow;
+                    double dt = Math.Min(0.1, (now - corridorScrollLastTick).TotalSeconds);
+                    corridorScrollLastTick = now;
+
+                    // Real AirStrike 3D scroll speed: 42 world units/sec (1.05 tiles/sec)
+                    double tilesPerSec = 42.0 / MapWorld.TileSize;
+                    double nextY = Preview.CenterY + tilesPerSec * dt;
+                    double maxY = Math.Max(0, Preview.Map.Height - 2);
+                    if (nextY >= maxY)
+                    {
+                        Preview.CenterY = maxY;
+                        corridorScrollTimer.Stop();
+                        if (menuCorridorScroll != null) menuCorridorScroll.Checked = false;
+                        ShowToast("Corridor Scroll Preview reached end of map.");
+                    }
+                    else
+                    {
+                        Preview.CenterY = nextY;
+                    }
+                    Preview.Invalidate();
+                };
+                Disposed += (s, e) => corridorScrollTimer?.Dispose();
+            }
+
+            if (corridorScrollTimer.Enabled)
+            {
+                corridorScrollTimer.Stop();
+                if (menuCorridorScroll != null) menuCorridorScroll.Checked = false;
+                ShowToast("Corridor Scroll Preview paused.");
+            }
+            else
+            {
+                corridorScrollLastTick = DateTime.UtcNow;
+                corridorScrollTimer.Start();
+                if (menuCorridorScroll != null) menuCorridorScroll.Checked = true;
+                ShowToast("▶ Corridor Scroll Preview running (42 u/s — press F8 to pause).");
+            }
+        }
+
+        private void OpenEncounterStats()
+        {
+            if (Preview == null || Preview.Map == null) return;
+            using (var dlg = new EncounterStatsDialog(Preview.Map, inspectorAssets, y =>
+            {
+                Preview.CenterY = Math.Max(0, Math.Min(Preview.Map.Height, y));
+                Preview.Invalidate();
+                ShowToast($"Jumped camera to Y = {y}.");
+            }))
+            {
+                dlg.ShowDialog(this);
+            }
+        }
+
+        private void PromptCopyTerrainRegion()
+        {
+            if (Preview == null || Preview.Map == null) return;
+            using (var dlg = new Form
+            {
+                Text = "Copy Terrain & Tile Region",
+                StartPosition = FormStartPosition.CenterParent,
+                FormBorderStyle = FormBorderStyle.FixedDialog,
+                MaximizeBox = false,
+                MinimizeBox = false,
+                ClientSize = new Size(300, 145),
+                Font = EditorTheme.UiRegular,
+            })
+            {
+                var lbl = new Label { Text = "Patch size (grid cells centered on camera):", Left = 14, Top = 14, AutoSize = true };
+                var lblW = new Label { Text = "Width:", Left = 14, Top = 46, AutoSize = true };
+                var numW = new NumericUpDown { Left = 68, Top = 42, Width = 64, Minimum = 1, Maximum = Math.Max(1, Preview.Map.Width), Value = Math.Min(8, Math.Max(1, Preview.Map.Width)) };
+                var lblH = new Label { Text = "Height:", Left = 148, Top = 46, AutoSize = true };
+                var numH = new NumericUpDown { Left = 206, Top = 42, Width = 64, Minimum = 1, Maximum = Math.Max(1, Preview.Map.Height), Value = Math.Min(8, Math.Max(1, Preview.Map.Height)) };
+                var ok = new Button { Text = "Copy Region", DialogResult = DialogResult.OK, Left = 112, Top = 96, Width = 92, Height = 28 };
+                var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, Left = 212, Top = 96, Width = 72, Height = 28 };
+                dlg.Controls.AddRange(new Control[] { lbl, lblW, numW, lblH, numH, ok, cancel });
+                dlg.AcceptButton = ok;
+                dlg.CancelButton = cancel;
+                EditorTheme.ApplyToDialog(dlg);
+
+                if (dlg.ShowDialog(this) == DialogResult.OK)
+                    Preview.CopyTerrainRegionAtCamera((int)numW.Value, (int)numH.Value);
+            }
+        }
+
+        public bool InspectorVisible => workspaceSplit == null || !workspaceSplit.Panel2Collapsed;
+
+        public void ToggleInspector()
+        {
+            if (workspaceSplit == null || workspaceSplit.IsDisposed) return;
+            workspaceSplit.Panel2Collapsed = !workspaceSplit.Panel2Collapsed;
+            if (menuToggleInspector != null) menuToggleInspector.Checked = !workspaceSplit.Panel2Collapsed;
+            Preview?.Invalidate();
+            ShowToast(workspaceSplit.Panel2Collapsed
+                ? "Inspector hidden (press F9 to restore)."
+                : "Inspector shown.");
+        }
         private Panel routeBanner;
         private Button routeBannerAddBtn;
         private bool userForcedRouteCollapse;
@@ -79,6 +199,7 @@ namespace AirstrikeStudio
                 SplitterWidth = 7,
                 FixedPanel = FixedPanel.Panel2,
             };
+            workspaceSplit = workspace;
             workspace.Panel1MinSize = 300;
             workspace.Panel2MinSize = 270;
             workspace.SplitterDistance = Math.Max(300, workspace.Width - 430);
@@ -131,7 +252,67 @@ namespace AirstrikeStudio
             AdaptToolbarHeight(layout, tabs);
 
             MinimumSize = new Size(800, 600);
+            AttachFileDropHandlers(this);
+            AttachFileDropHandlers(Preview);
+            Shown += (s, e) => ScheduleStartupUpdateCheck();
             ResumeLayout(true);
+        }
+
+        private void AttachFileDropHandlers(Control target)
+        {
+            if (target == null) return;
+            target.AllowDrop = true;
+            target.DragEnter += HandleFileDragEnter;
+            target.DragDrop += HandleFileDragDrop;
+        }
+
+        private void HandleFileDragEnter(object sender, DragEventArgs e)
+        {
+            if (e.Data != null && e.Data.GetDataPresent(DataFormats.FileDrop))
+            {
+                var files = e.Data.GetData(DataFormats.FileDrop) as string[];
+                if (files != null && files.Any(IsSupportedDropFile))
+                {
+                    e.Effect = DragDropEffects.Copy;
+                    return;
+                }
+            }
+            e.Effect = DragDropEffects.None;
+        }
+
+        private void HandleFileDragDrop(object sender, DragEventArgs e)
+        {
+            if (e.Data == null || !e.Data.GetDataPresent(DataFormats.FileDrop)) return;
+            var files = e.Data.GetData(DataFormats.FileDrop) as string[];
+            if (files == null || files.Length == 0) return;
+
+            string hsc = files.FirstOrDefault(f => string.Equals(Path.GetExtension(f), ".hsc", StringComparison.OrdinalIgnoreCase) && File.Exists(f));
+            string scr = files.FirstOrDefault(f => string.Equals(Path.GetExtension(f), ".scr", StringComparison.OrdinalIgnoreCase) && File.Exists(f));
+
+            if (!string.IsNullOrEmpty(hsc))
+            {
+                OpenDocumentByPath(hsc);
+                if (!string.IsNullOrEmpty(scr))
+                    OpenScriptStudio(scr);
+                return;
+            }
+
+            if (!string.IsNullOrEmpty(scr))
+            {
+                OpenScriptStudio(scr);
+                ShowToast("Opened script: " + Path.GetFileName(scr));
+                return;
+            }
+
+            ShowToast("Unsupported file. Drop a .hsc map or .scr script.");
+        }
+
+        private static bool IsSupportedDropFile(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path) || !File.Exists(path)) return false;
+            string ext = Path.GetExtension(path);
+            return string.Equals(ext, ".hsc", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(ext, ".scr", StringComparison.OrdinalIgnoreCase);
         }
 
         private void PopulateEditingAndViewingFlows(FlowLayoutPanel oldBar, FlowLayoutPanel editFlow, FlowLayoutPanel viewFlow)
@@ -470,8 +651,8 @@ namespace AirstrikeStudio
             {
                 documentStatus.Text = message;
                 documentStatus.ForeColor = isWarning
-                    ? Color.FromArgb(180, 83, 9)
-                    : Color.FromArgb(22, 101, 52);
+                    ? (DarkModeEnabled ? Color.FromArgb(251, 191, 36) : Color.FromArgb(180, 83, 9))
+                    : (DarkModeEnabled ? Color.FromArgb(74, 222, 128) : Color.FromArgb(22, 101, 52));
             }
             if (toastTimer != null)
             {
@@ -534,6 +715,8 @@ namespace AirstrikeStudio
         public void ApplyTheme(bool dark)
         {
             DarkModeEnabled = dark;
+            EditorTheme.IsDarkMode = dark;
+            EditorTheme.ApplyDarkTitleBar(this, dark);
 
             Color bgForm = dark ? Color.FromArgb(24, 30, 41) : SystemColors.Control;
             Color bgSurface = dark ? Color.FromArgb(30, 41, 59) : Color.FromArgb(248, 249, 250);
@@ -551,7 +734,7 @@ namespace AirstrikeStudio
                 mainMenuBar.ForeColor = fgPrimary;
                 foreach (ToolStripItem item in mainMenuBar.Items)
                 {
-                    if (item == menuQuickTest) continue;
+                    if (item == menuQuickTest || item == menuUpdateBadge) continue;
                     item.ForeColor = fgPrimary;
                 }
             }
@@ -580,7 +763,17 @@ namespace AirstrikeStudio
                     pg.HelpForeColor = fgPrimary;
                     pg.BackColor = bgSurface;
                 }
-                else if (ctrl is TextBox || ctrl is ListBox || ctrl is ListView || ctrl is ComboBox || ctrl is NumericUpDown)
+                else if (ctrl is TabControl tc)
+                {
+                    EditorTheme.ApplyDarkTabControl(tc, dark);
+                }
+                else if (ctrl is ComboBox cb)
+                {
+                    cb.FlatStyle = dark ? FlatStyle.Flat : FlatStyle.Standard;
+                    cb.BackColor = bgInput;
+                    cb.ForeColor = fgPrimary;
+                }
+                else if (ctrl is TextBox || ctrl is ListBox || ctrl is ListView || ctrl is NumericUpDown)
                 {
                     ctrl.BackColor = bgInput;
                     ctrl.ForeColor = fgPrimary;
@@ -591,6 +784,7 @@ namespace AirstrikeStudio
                     btn.ForeColor = fgPrimary;
                     btn.FlatStyle = dark ? FlatStyle.Flat : FlatStyle.Standard;
                     if (dark) btn.FlatAppearance.BorderColor = Color.FromArgb(71, 85, 105);
+                    EditorTheme.AttachDarkButtonPaint(btn);
                 }
                 else if (ctrl is TabPage || ctrl is Panel || ctrl is FlowLayoutPanel || ctrl is TableLayoutPanel || ctrl is SplitContainer)
                 {
@@ -647,10 +841,26 @@ namespace AirstrikeStudio
             menuMap = new ToolStripMenuItem("&Map");
             menuMissionSettings = new ToolStripMenuItem("&Mission Settings…", null, (s, e) => { }, Keys.F4);
             menuResizeMap = new ToolStripMenuItem("&Resize Map…");
+            var itemEncounterStats = new ToolStripMenuItem("&Encounter && Pacing Stats…", null, (s, e) => OpenEncounterStats());
+            var itemCopyRegion = new ToolStripMenuItem("Copy Terrain && Tile &Region at Camera…", null, (s, e) => PromptCopyTerrainRegion());
+            var itemPasteRegion = new ToolStripMenuItem("&Paste Terrain && Tile Region at Camera", null, (s, e) => Preview.PasteTerrainRegionAtCamera(true, true)) { Enabled = false };
+            var itemPasteHeights = new ToolStripMenuItem("Paste Terrain &Heights Only at Camera", null, (s, e) => Preview.PasteTerrainRegionAtCamera(true, false)) { Enabled = false };
+            var itemPasteTiles = new ToolStripMenuItem("Paste &Tiles Only at Camera", null, (s, e) => Preview.PasteTerrainRegionAtCamera(false, true)) { Enabled = false };
             menuMapChecks = new ToolStripMenuItem("&Check Map / Diagnostics…", null, (s, e) => { }, Keys.F5);
+            menuMap.DropDownOpening += (s, e) =>
+            {
+                bool hasRegion = Preview != null && Preview.HasCopiedTerrainRegion;
+                string sz = hasRegion ? $" ({Preview.CopiedTerrainRegionSummary})" : "";
+                itemPasteRegion.Enabled = hasRegion;
+                itemPasteHeights.Enabled = hasRegion;
+                itemPasteTiles.Enabled = hasRegion;
+                itemPasteRegion.Text = "&Paste Terrain && Tile Region at Camera" + sz;
+            };
             menuMap.DropDownItems.AddRange(new ToolStripItem[]
             {
-                menuMissionSettings, menuResizeMap, new ToolStripSeparator(), menuMapChecks
+                menuMissionSettings, menuResizeMap, new ToolStripSeparator(),
+                itemCopyRegion, itemPasteRegion, itemPasteHeights, itemPasteTiles, new ToolStripSeparator(),
+                itemEncounterStats, menuMapChecks
             });
 
             menuTools = new ToolStripMenuItem("&Tools");
@@ -669,8 +879,27 @@ namespace AirstrikeStudio
             menuHelp.DropDownItems.AddRange(new ToolStripItem[]
             {
                 new ToolStripMenuItem("&Keyboard Shortcuts & Guide", null, (s, e) => EditorHelp.Show(this), Keys.F1),
+                new ToolStripMenuItem("Check for &Updates…", null, (s, e) => CheckForUpdatesInteractive()),
+                new ToolStripSeparator(),
                 new ToolStripMenuItem("&About AirStrike 3D Map Studio", null, (s, e) => EditorHelp.ShowAbout(this)),
             });
+
+            menuUpdateBadge = new ToolStripMenuItem("⬆ Update Available")
+            {
+                Alignment = ToolStripItemAlignment.Right,
+                Font = EditorTheme.UiBold,
+                BackColor = Color.FromArgb(219, 234, 254),
+                ForeColor = Color.FromArgb(30, 64, 175),
+                Margin = new Padding(4, 0, 4, 0),
+                Visible = false,
+            };
+            menuUpdateBadge.Click += (s, e) =>
+            {
+                if (cachedAvailableUpdate != null)
+                    ShowUpdateDialog(cachedAvailableUpdate);
+                else
+                    CheckForUpdatesInteractive();
+            };
 
             menuQuickTest = new ToolStripMenuItem("▶ Test Mission (F6)")
             {
@@ -692,9 +921,87 @@ namespace AirstrikeStudio
 
             mainMenuBar.Items.AddRange(new ToolStripItem[]
             {
-                menuFile, menuEdit, menuMap, menuTools, menuView, menuHelp, menuQuickTest, menuQuickSave
+                menuFile, menuEdit, menuMap, menuTools, menuView, menuHelp, menuQuickTest, menuQuickSave, menuUpdateBadge
             });
             MainMenuStrip = mainMenuBar;
+        }
+
+        private void ScheduleStartupUpdateCheck()
+        {
+            if (startupUpdateCheckScheduled || IsDisposed) return;
+            startupUpdateCheckScheduled = true;
+
+            var delayTimer = new Timer { Interval = 3000 };
+            delayTimer.Tick += async (s, e) =>
+            {
+                delayTimer.Stop();
+                delayTimer.Dispose();
+                if (IsDisposed) return;
+
+                var result = await AppUpdater.CheckForUpdatesAsync();
+                if (IsDisposed || !result.Success || !result.UpdateAvailable || result.LatestRelease == null)
+                    return;
+
+                cachedAvailableUpdate = result.LatestRelease;
+                if (menuUpdateBadge != null)
+                {
+                    menuUpdateBadge.Text = $"⬆ Update {result.LatestRelease.TagName}";
+                    menuUpdateBadge.Visible = true;
+                }
+                ShowToast($"Update {result.LatestRelease.TagName} available! Click '⬆ Update' or Help → Check for Updates.");
+            };
+            delayTimer.Start();
+        }
+
+        public async void CheckForUpdatesInteractive()
+        {
+            ShowToast("Checking GitHub for updates…");
+            var result = await AppUpdater.CheckForUpdatesAsync();
+            if (IsDisposed) return;
+
+            if (!result.Success)
+            {
+                MessageBox.Show(
+                    this,
+                    "Could not check for updates right now.\n\n" + result.ErrorMessage,
+                    "Check for Updates",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Warning);
+                return;
+            }
+
+            if (!result.UpdateAvailable || result.LatestRelease == null)
+            {
+                ShowToast($"AirStrike Map Studio v{AppUpdater.CurrentVersionString} is up to date.");
+                MessageBox.Show(
+                    this,
+                    $"You are running the latest version of AirStrike Map Studio (v{AppUpdater.CurrentVersionString}).",
+                    "Up to Date",
+                    MessageBoxButtons.OK,
+                    MessageBoxIcon.Information);
+                return;
+            }
+
+            cachedAvailableUpdate = result.LatestRelease;
+            if (menuUpdateBadge != null)
+            {
+                menuUpdateBadge.Text = $"⬆ Update {result.LatestRelease.TagName}";
+                menuUpdateBadge.Visible = true;
+            }
+
+            ShowUpdateDialog(result.LatestRelease);
+        }
+
+        private void ShowUpdateDialog(ReleaseInfo release)
+        {
+            using (var dlg = new UpdateDialog(release, AppUpdater.CurrentVersion, () => documentDirty != null && documentDirty()))
+            {
+                dlg.ShowDialog(this);
+                if (dlg.UpdateInstalledAndRestarting)
+                {
+                    Application.Exit();
+                }
+            }
         }
 
         private void BuildFileMenu()
@@ -744,6 +1051,10 @@ namespace AirstrikeStudio
             var itemUndo = new ToolStripMenuItem("&Undo", null, (s, e) => Preview.HistoryMove(false), Keys.Control | Keys.Z);
             var itemRedo = new ToolStripMenuItem("&Redo", null, (s, e) => Preview.HistoryMove(true), Keys.Control | Keys.Y);
             var itemFindObjects = new ToolStripMenuItem("&Find Placed Objects…", null, (s, e) => OpenFindPlacedObjects(), Keys.Control | Keys.F);
+            var itemMirrorH = new ToolStripMenuItem("Mirror Selection &Horizontally (X)", null, (s, e) => Preview.MirrorGroup(horizontal: true, routes: Preview.MoveRoutes), Keys.Control | Keys.Alt | Keys.H) { Enabled = false };
+            var itemMirrorV = new ToolStripMenuItem("Mirror Selection &Vertically (Y)", null, (s, e) => Preview.MirrorGroup(horizontal: false, routes: Preview.MoveRoutes), Keys.Control | Keys.Alt | Keys.V) { Enabled = false };
+            var itemSavePrefab = new ToolStripMenuItem("Save Selection as &Prefab Stamp…", null, (s, e) => SaveSelectionAsPrefab()) { Enabled = false };
+            var itemPlacePrefab = new ToolStripMenuItem("&Place Prefab Stamp at Camera…", null, (s, e) => PlacePrefabAtCamera());
             menuDropTable = new ToolStripMenuItem("&Drop-Item Table…", null, (s, e) => EditDropTable());
             var itemShared = new ToolStripMenuItem("Shared &Settings…", null, (s, e) => EditSharedSettings()) { Enabled = false };
 
@@ -752,22 +1063,97 @@ namespace AirstrikeStudio
                 if (undoCountProvider != null)
                 {
                     int u = undoCountProvider();
-                    itemUndo.Text = u > 0 ? $"&Undo ({u})" : "&Undo";
+                    string uLabel = CurrentUndoLabel;
+                    itemUndo.Text = u > 0
+                        ? (!string.IsNullOrEmpty(uLabel) ? $"&Undo {uLabel} ({u})" : $"&Undo ({u})")
+                        : "&Undo";
                     itemUndo.Enabled = u > 0;
                 }
                 if (redoCountProvider != null)
                 {
                     int r = redoCountProvider();
-                    itemRedo.Text = r > 0 ? $"&Redo ({r})" : "&Redo";
+                    string rLabel = CurrentRedoLabel;
+                    itemRedo.Text = r > 0
+                        ? (!string.IsNullOrEmpty(rLabel) ? $"&Redo {rLabel} ({r})" : $"&Redo ({r})")
+                        : "&Redo";
                     itemRedo.Enabled = r > 0;
                 }
             };
-            Preview.SelectionChanged += (s, e) => itemShared.Enabled = Preview.SelectedObjects.Length > 1 && !Preview.PlacementPending;
+            Preview.SelectionChanged += (s, e) =>
+            {
+                bool hasSel = Preview.SelectedObjects.Length > 0 && !Preview.PlacementPending;
+                itemShared.Enabled = Preview.SelectedObjects.Length > 1 && !Preview.PlacementPending;
+                itemMirrorH.Enabled = hasSel;
+                itemMirrorV.Enabled = hasSel;
+                itemSavePrefab.Enabled = hasSel;
+            };
 
             menuEdit.DropDownItems.AddRange(new ToolStripItem[]
             {
-                itemUndo, itemRedo, new ToolStripSeparator(), itemFindObjects, new ToolStripSeparator(), itemShared, menuDropTable
+                itemUndo, itemRedo, new ToolStripSeparator(),
+                itemFindObjects, new ToolStripSeparator(),
+                itemMirrorH, itemMirrorV, new ToolStripSeparator(),
+                itemSavePrefab, itemPlacePrefab, new ToolStripSeparator(),
+                itemShared, menuDropTable
             });
+        }
+
+        private string DefaultPrefabsDirectory()
+        {
+            string dir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "prefabs");
+            try { Directory.CreateDirectory(dir); } catch { }
+            return dir;
+        }
+
+        private void SaveSelectionAsPrefab()
+        {
+            if (Preview == null || Preview.SelectedObjects.Length == 0) return;
+            using (var sfd = new SaveFileDialog
+            {
+                Title = "Save Selection as Prefab Stamp",
+                Filter = "AirStrike Prefab Stamp (*.as3dstamp)|*.as3dstamp|All Files (*.*)|*.*",
+                InitialDirectory = DefaultPrefabsDirectory(),
+                FileName = "encounter_stamp.as3dstamp",
+            })
+            {
+                if (sfd.ShowDialog(this) != DialogResult.OK) return;
+                try
+                {
+                    string name = Path.GetFileNameWithoutExtension(sfd.FileName);
+                    var stamp = Preview.CaptureSelectedPrefab(name);
+                    File.WriteAllText(sfd.FileName, stamp.Serialize(), new System.Text.UTF8Encoding(false));
+                    ShowToast($"✔ Saved prefab '{stamp.Name}' ({stamp.Entries.Count} object{(stamp.Entries.Count == 1 ? "" : "s")}).");
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(this, "Could not save prefab stamp: " + ex.Message, "Save Prefab");
+                }
+            }
+        }
+
+        private void PlacePrefabAtCamera()
+        {
+            if (Preview == null) return;
+            using (var ofd = new OpenFileDialog
+            {
+                Title = "Place Prefab Stamp at Camera Center",
+                Filter = "AirStrike Prefab Stamp (*.as3dstamp)|*.as3dstamp|All Files (*.*)|*.*",
+                InitialDirectory = DefaultPrefabsDirectory(),
+            })
+            {
+                if (ofd.ShowDialog(this) != DialogResult.OK) return;
+                try
+                {
+                    var stamp = PrefabStamp.Parse(File.ReadAllText(ofd.FileName, System.Text.Encoding.UTF8));
+                    int tx = (int)Math.Round(Preview.CenterX);
+                    int ty = (int)Math.Round(Preview.CenterY);
+                    Preview.StampPrefabAt(stamp, tx, ty);
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(this, "Could not place prefab stamp: " + ex.Message, "Place Prefab");
+                }
+            }
         }
 
         private void BuildViewMenu()
@@ -777,6 +1163,21 @@ namespace AirstrikeStudio
             var itemFitAll = new ToolStripMenuItem("Fit &Entire Map", null, (s, e) => Preview.FitNavigation(false));
             var itemTopDown = new ToolStripMenuItem("&Top-Down Camera", null, (s, e) => { Preview.Pitch = 85; Preview.Heading = -90; Preview.Invalidate(); });
             var itemResetCam = new ToolStripMenuItem("&Reset Camera Angle", null, (s, e) => { Preview.Pitch = 45; Preview.Heading = -90; Preview.Distance = 270 / Math.Sin(Math.PI / 4); Preview.Invalidate(); }) { ShortcutKeyDisplayString = "Home" };
+            var itemCamPresets = new ToolStripMenuItem("In-Game &Camera Presets");
+            for (int cm = 0; cm < 4; cm++)
+            {
+                int mode = cm;
+                string[] names = { "Camera &1 — Steep (55°, h=270)", "Camera &2 — Default (45°, h=270)", "Camera &3 — Low (40°, h=270)", "Camera &4 — High Top (75°, h=370)" };
+                itemCamPresets.DropDownItems.Add(new ToolStripMenuItem(names[mode], null, (s, e) =>
+                {
+                    string lbl = Preview.ApplyGameCameraPreset(mode);
+                    ShowToast("✔ Applied " + lbl + ".");
+                }));
+            }
+            menuCorridorScroll = new ToolStripMenuItem("Corridor &Scroll Preview (Play / Pause)", null, (s, e) => ToggleCorridorScroll(), Keys.F8)
+            {
+                Checked = false,
+            };
 
             var itemToggleGrid = new ToolStripMenuItem("Toggle &Grid Snap", null, (s, e) =>
             {
@@ -818,19 +1219,26 @@ namespace AirstrikeStudio
                 ShowToast(DarkModeEnabled ? "✔ Dark Mode enabled." : "✔ Light Mode enabled.");
             }) { Checked = DarkModeEnabled };
 
+            menuToggleInspector = new ToolStripMenuItem("Show &Inspector Panel", null, (s, e) => ToggleInspector(), Keys.F9)
+            {
+                Checked = true,
+            };
+
             menuView.DropDownOpening += (s, e) =>
             {
                 itemToggleGrid.Checked = Preview.GridSnap;
                 itemToggleGizmo.Checked = Preview.ShowGizmo;
                 itemToggleCorridor.Checked = Preview.ShowEncounterOverlay;
                 itemToggleDark.Checked = DarkModeEnabled;
+                menuToggleInspector.Checked = InspectorVisible;
+                menuCorridorScroll.Checked = CorridorScrollActive;
             };
 
             menuView.DropDownItems.AddRange(new ToolStripItem[]
             {
                 itemFit, itemFitAll, new ToolStripSeparator(),
-                itemTopDown, itemResetCam, new ToolStripSeparator(),
-                itemToggleGrid, itemToggleRoute, itemToggleGizmo, itemToggleCorridor, itemToggleDark, new ToolStripSeparator(),
+                itemTopDown, itemResetCam, itemCamPresets, menuCorridorScroll, new ToolStripSeparator(),
+                itemToggleGrid, itemToggleRoute, itemToggleGizmo, itemToggleCorridor, menuToggleInspector, itemToggleDark, new ToolStripSeparator(),
                 new ToolStripMenuItem("Mode: Objects && Selection", null, (s, e) => SelectTabByTitle("Objects & selection")),
                 new ToolStripMenuItem("Mode: Routes && Waypoints", null, (s, e) => SelectTabByTitle("Routes")),
                 new ToolStripMenuItem("Mode: Terrain Sculpting", null, (s, e) => SelectTabByTitle("Terrain")),
@@ -1017,10 +1425,19 @@ namespace AirstrikeStudio
             Action selectRows = () =>
             {
                 if (updatingObjects) return;
-                var ids = new List<int>();
+                var ids = new List<int>(placedObjects.SelectedItems.Count);
                 foreach (ListViewItem row in placedObjects.SelectedItems)
                     ids.Add((int)row.Tag);
-                Preview.SetObjectSelection(ids.ToArray());
+                selectingFromObjectBrowser = true;
+                try
+                {
+                    Preview.SetObjectSelection(ids.ToArray());
+                }
+                finally
+                {
+                    selectingFromObjectBrowser = false;
+                }
+                UpdateObjectCountLabel(placedObjects.Items.Count, Preview.PlacedObjectNames().Length, ids.Count, ids.Count);
             };
             placedObjects.MouseUp += (s, e) => selectRows();
             placedObjects.KeyUp += (s, e) => { if (e.KeyCode != Keys.ControlKey && e.KeyCode != Keys.ShiftKey) selectRows(); };
@@ -1058,8 +1475,16 @@ namespace AirstrikeStudio
                 menu.Items.Add("Delete (Del)", null, (a, b) => Preview.DeleteSelected());
                 menu.Show(placedObjects, e.Location);
             };
-            tabs.SelectedIndexChanged += (s, e) => { if (tabs.SelectedTab == objects) RefreshObjectBrowser(); };
-            Preview.SelectionChanged += (s, e) => RefreshObjectBrowser();
+            tabs.SelectedIndexChanged += (s, e) =>
+            {
+                if (tabs.SelectedTab == objects) RefreshObjectBrowser();
+                else if (tabs.SelectedTab == properties) RefreshInspectorIfPending();
+            };
+            Preview.SelectionChanged += (s, e) =>
+            {
+                if (!selectingFromObjectBrowser && tabs.SelectedTab == objects)
+                    RefreshObjectBrowser();
+            };
         }
 
         private void SetupObjectPalette(TabControl tabs)
@@ -1161,11 +1586,18 @@ namespace AirstrikeStudio
             return bottomPanel;
         }
 
+        private int palettePreviewGen;
+        private Timer paletteArmTimer;
+        private string palettePendingArmName;
+
         private void UpdatePaletteSelection(TabControl tabs)
         {
+            int gen = ++palettePreviewGen;
             string selected = paletteList.SelectedItem as string;
             if (string.IsNullOrEmpty(selected))
             {
+                paletteArmTimer?.Stop();
+                palettePendingArmName = null;
                 palettePreview.Image = null;
                 paletteDetails.Text = "Select an object to preview model & details.";
                 palettePlaceBtn.Enabled = false;
@@ -1176,7 +1608,30 @@ namespace AirstrikeStudio
 
             palettePlaceBtn.Enabled = true;
             paletteReplaceBtn.Enabled = Preview.SelectedObjects.Length > 0;
-            palettePreview.Image = inspectorAssets.Get(selected)?.Image;
+
+            if (inspectorAssets.TryGetCached(selected, out var cachedImg))
+            {
+                palettePreview.Image = cachedImg?.Image;
+            }
+            else
+            {
+                palettePreview.Image = null;
+                string target = selected;
+                inspectorAssets.GetAsync(target).ContinueWith(t =>
+                {
+                    if (t.IsFaulted || IsDisposed || !IsHandleCreated) return;
+                    var img = t.Result?.Image;
+                    try
+                    {
+                        BeginInvoke((Action)(() =>
+                        {
+                            if (!IsDisposed && gen == palettePreviewGen && palettePreview != null && !palettePreview.IsDisposed)
+                                palettePreview.Image = img;
+                        }));
+                    }
+                    catch { }
+                });
+            }
 
             if (inspectorAssets.Definitions.TryGetValue(selected, out var def))
             {
@@ -1202,8 +1657,23 @@ namespace AirstrikeStudio
 
             if (paletteAutoArm.Checked && !refreshingPalette && tabs.SelectedTab == paletteTab)
             {
-                try { Preview.ArmPlacement(selected, -1); }
-                catch (Exception ex) { AppLog.Warn(ex); }
+                palettePendingArmName = selected;
+                if (paletteArmTimer == null)
+                {
+                    paletteArmTimer = new Timer { Interval = 150 };
+                    paletteArmTimer.Tick += (s, e) =>
+                    {
+                        paletteArmTimer.Stop();
+                        string toArm = palettePendingArmName;
+                        if (string.IsNullOrEmpty(toArm) || IsDisposed || !paletteAutoArm.Checked || tabs.SelectedTab != paletteTab)
+                            return;
+                        try { Preview.ArmPlacement(toArm, -1); }
+                        catch (Exception ex) { AppLog.Warn(ex); }
+                    };
+                    Disposed += (s, e) => paletteArmTimer?.Dispose();
+                }
+                paletteArmTimer.Stop();
+                paletteArmTimer.Start();
             }
         }
 
@@ -1363,6 +1833,20 @@ namespace AirstrikeStudio
             Shown += (s, e) => RefreshPaletteList(tabs);
         }
 
+        private bool selectingFromObjectBrowser;
+
+        private void UpdateObjectCountLabel(int shownCount, int totalCount, int selectedCount, int visibleSelected)
+        {
+            objectCount.Text =
+                shownCount + " / " + totalCount + " objects • " +
+                selectedCount + " selected" +
+                (selectedCount > visibleSelected
+                    ? " (" + (selectedCount - visibleSelected) + " hidden by filter)"
+                    : "") +
+                "\r\nCtrl-click selects a group. Double-click focuses. " +
+                "Categories use names.";
+        }
+
         private void RefreshObjectBrowser()
         {
             if (updatingObjects) return;
@@ -1409,10 +1893,13 @@ namespace AirstrikeStudio
                 int visible = 0;
                 ListViewItem reveal = null;
                 var selected = Preview.SelectedObjects;
+                var selectedSet = new HashSet<int>(selected);
                 foreach (ListViewItem row in placedObjects.Items)
                 {
-                    row.Selected = System.Linq.Enumerable.Contains(selected, (int)row.Tag);
-                    if (row.Selected)
+                    bool shouldSelect = selectedSet.Contains((int)row.Tag);
+                    if (row.Selected != shouldSelect)
+                        row.Selected = shouldSelect;
+                    if (shouldSelect)
                     {
                         visible++;
                         if (reveal == null || (int)row.Tag == Preview.SelectedIndex)
@@ -1421,14 +1908,7 @@ namespace AirstrikeStudio
                 }
                 if (reveal != null) reveal.EnsureVisible();
 
-                objectCount.Text =
-                    rows.Count + " / " + names.Length + " objects • " +
-                    selected.Length + " selected" +
-                    (selected.Length > visible
-                        ? " (" + (selected.Length - visible) + " hidden by filter)"
-                        : "") +
-                    "\r\nCtrl-click selects a group. Double-click focuses. " +
-                    "Categories use names.";
+                UpdateObjectCountLabel(rows.Count, names.Length, selected.Length, visible);
             }
             finally
             {

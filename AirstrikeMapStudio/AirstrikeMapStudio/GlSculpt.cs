@@ -163,6 +163,46 @@ namespace AirstrikeStudio
             }
         }
 
+        public Map Map => map;
+
+        private TerrainRegionStamp copiedTerrainRegion;
+
+        public bool HasCopiedTerrainRegion => copiedTerrainRegion != null;
+        public string CopiedTerrainRegionSummary => copiedTerrainRegion == null ? "" : $"{copiedTerrainRegion.Width}×{copiedTerrainRegion.Height}";
+
+        public void CopyTerrainRegionAtCamera(int patchWidth, int patchHeight)
+        {
+            if (map == null || map.Cells == null) return;
+            int cx = (int)Math.Round(CenterX);
+            int cy = (int)Math.Round(CenterY);
+            copiedTerrainRegion = TerrainRegionStamp.CaptureCentered(map, cx, cy, patchWidth, patchHeight);
+            (FindForm() as GlTerrainWindow)?.ShowToast(
+                $"✔ Copied {copiedTerrainRegion.Width}×{copiedTerrainRegion.Height} terrain + tile region around ({cx}, {cy}).");
+        }
+
+        public void PasteTerrainRegionAtCamera(bool copyHeights = true, bool copyTiles = true)
+        {
+            if (map == null || map.Cells == null || copiedTerrainRegion == null || CommitTerrain == null) return;
+            if (sculptCells != null || tileDraft != null) return;
+
+            int cx = (int)Math.Round(CenterX);
+            int cy = (int)Math.Round(CenterY);
+            var nextCells = (uint[])map.Cells.Clone();
+            int changed = copiedTerrainRegion.PasteInto(nextCells, map.Width, map.Height, cx, cy, copyHeights, copyTiles);
+            if (changed == 0)
+            {
+                (FindForm() as GlTerrainWindow)?.ShowToast("Paste terrain region: no cells changed.", isWarning: true);
+                return;
+            }
+
+            string mode = copyHeights && copyTiles ? "terrain + tiles" : (copyHeights ? "heights" : "tiles");
+            PendingUndoLabel = $"Paste {copiedTerrainRegion.Width}×{copiedTerrainRegion.Height} {mode}";
+            var updated = CommitTerrain(nextCells);
+            RebuildTerrain(updated, heightsChanged: copyHeights);
+            (FindForm() as GlTerrainWindow)?.ShowToast(
+                $"✔ Pasted {copiedTerrainRegion.Width}×{copiedTerrainRegion.Height} {mode} at ({cx}, {cy}) ({changed} cells).");
+        }
+
         public void ExportHeightmap(string path)
         {
             int w = map.Width;
@@ -814,7 +854,7 @@ namespace AirstrikeStudio
                 try
                 {
                     Preview.ExportHeightmap(sfd.FileName);
-                    MessageBox.Show(this, "Heightmap successfully exported to:\r\n" + sfd.FileName, "Export Heightmap");
+                    ShowToast("✔ Heightmap exported: " + System.IO.Path.GetFileName(sfd.FileName));
                 }
                 catch (Exception ex)
                 {
@@ -840,7 +880,7 @@ namespace AirstrikeStudio
                 try
                 {
                     Preview.ImportHeightmap(ofd.FileName);
-                    MessageBox.Show(this, "Heightmap successfully applied to terrain.", "Import Heightmap");
+                    ShowToast("✔ Heightmap imported and applied to terrain.");
                 }
                 catch (Exception ex)
                 {

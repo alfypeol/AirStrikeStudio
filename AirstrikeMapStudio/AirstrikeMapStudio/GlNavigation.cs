@@ -25,6 +25,31 @@ namespace AirstrikeStudio
         }
 
         /// <summary>
+        /// Applies one of AirStrike 3D's 4 real in-game camera presets (modes 0..3
+        /// from OpenAirStrike's <c>kGameCameraPresets</c>).
+        /// </summary>
+        public string ApplyGameCameraPreset(int mode)
+        {
+            double pitchFromHorizon;
+            double height;
+            string label;
+            switch (mode)
+            {
+                case 0: pitchFromHorizon = 55.0; height = 270.0; label = "Camera 1 (Steep 55°)"; break;
+                case 2: pitchFromHorizon = 40.0; height = 270.0; label = "Camera 3 (Low 40°)"; break;
+                case 3: pitchFromHorizon = 75.0; height = 370.0; label = "Camera 4 (High Top 75°)"; break;
+                default: pitchFromHorizon = 45.0; height = 270.0; label = "Camera 2 (Default 45°)"; break;
+            }
+
+            Heading = -90.0;
+            Pitch = pitchFromHorizon;
+            Distance = height / Math.Sin(pitchFromHorizon * Math.PI / 180.0);
+            if (map != null) CenterX = map.Width * 0.5;
+            Changed();
+            return label;
+        }
+
+        /// <summary>
         /// Frames either the entire scene or the current selection.
         /// </summary>
         public void FitNavigation(bool selection)

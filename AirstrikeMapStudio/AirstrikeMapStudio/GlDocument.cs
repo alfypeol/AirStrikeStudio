@@ -19,6 +19,7 @@ namespace AirstrikeStudio
 
         private Func<bool> newDocument, documentDirty;
         private Func<int> undoCountProvider, redoCountProvider;
+        private Func<string> undoLabelProvider, redoLabelProvider;
         public bool NextMapCreated { get; private set; }
         public bool MapResized { get; private set; }
         private Func<bool> resizeMapAction;
@@ -173,6 +174,15 @@ namespace AirstrikeStudio
             undoCountProvider = undoCount;
             redoCountProvider = redoCount;
         }
+
+        public void ConnectUndoLabels(Func<string> undoLabel, Func<string> redoLabel)
+        {
+            undoLabelProvider = undoLabel;
+            redoLabelProvider = redoLabel;
+        }
+
+        internal string CurrentUndoLabel => undoLabelProvider != null ? (undoLabelProvider() ?? "") : "";
+        internal string CurrentRedoLabel => redoLabelProvider != null ? (redoLabelProvider() ?? "") : "";
 
         public void RecordRecentMap(string mapPath)
         {
@@ -733,27 +743,24 @@ namespace AirstrikeStudio
 
             folder.Click += (s, e) =>
             {
-                using (var dialog = new FolderBrowserDialog
-                {
-                    Description = "Choose the game's data folder (objects, models, maps, textures). " +
-                                  "Unsaved map edits are retained.",
-                    SelectedPath = root,
-                })
-                {
-                    if (dialog.ShowDialog(this) != DialogResult.OK) return;
+                if (!FolderPicker.ShowDialog(
+                    this,
+                    "Choose the game's data folder (objects, models, maps, textures)",
+                    root,
+                    out string pickedFolder))
+                    return;
 
-                    try
-                    {
-                        Validate();
-                        if (!changeFolder(dialog.SelectedPath)) return;
-                        AssetFolderChanged = true;
-                        NextMapCreated = true;
-                        Close();
-                    }
-                    catch (Exception error)
-                    {
-                        MessageBox.Show(this, error.Message, "Could not change data folder");
-                    }
+                try
+                {
+                    Validate();
+                    if (!changeFolder(pickedFolder)) return;
+                    AssetFolderChanged = true;
+                    NextMapCreated = true;
+                    Close();
+                }
+                catch (Exception error)
+                {
+                    MessageBox.Show(this, error.Message, "Could not change data folder");
                 }
             };
 

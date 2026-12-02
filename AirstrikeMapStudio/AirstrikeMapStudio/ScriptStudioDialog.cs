@@ -317,6 +317,7 @@ namespace AirstrikeStudio
                 UpdateCursorInfo();
             };
             KeyDown += (s, e) => HandleDialogKeyDown(e);
+            EditorTheme.ApplyToDialog(this);
             FormClosing += (s, e) =>
             {
                 if (!ConfirmDiscardChanges())
@@ -324,6 +325,33 @@ namespace AirstrikeStudio
             };
 
             ScanScripts(initialScriptPath);
+        }
+
+        /// <summary>
+        /// Selects or loads <paramref name="targetScript"/> in an already-open modeless Script Studio window.
+        /// </summary>
+        public void OpenOrSelectScript(string targetScript)
+        {
+            if (string.IsNullOrEmpty(targetScript)) return;
+            if (!string.IsNullOrEmpty(currentRelPath) &&
+                (currentRelPath.Equals(targetScript, StringComparison.OrdinalIgnoreCase)
+                 || (!string.IsNullOrEmpty(currentFullPath) && currentFullPath.Equals(targetScript, StringComparison.OrdinalIgnoreCase))))
+                return;
+
+            for (int i = 0; i < scriptList.Items.Count; i++)
+            {
+                if (scriptList.Items[i] is ScriptItem it &&
+                    (it.FullPath.Equals(targetScript, StringComparison.OrdinalIgnoreCase)
+                     || it.RelativePath.Equals(targetScript, StringComparison.OrdinalIgnoreCase)
+                     || it.FileName.Equals(Path.GetFileName(targetScript), StringComparison.OrdinalIgnoreCase)))
+                {
+                    scriptList.SelectedIndex = i;
+                    return;
+                }
+            }
+
+            if (File.Exists(targetScript) && ConfirmDiscardChanges())
+                LoadScript(targetScript, Path.GetFileName(targetScript));
         }
 
         private static TextBox CreateCodeTextBox(Font codeFont, bool readOnly) => new TextBox
@@ -374,17 +402,33 @@ namespace AirstrikeStudio
                 Padding = new Padding(10, 6, 10, 6),
             };
 
+            var titlePanel = new Panel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.FromArgb(45, 45, 48),
+                Padding = new Padding(0, 2, 10, 0),
+            };
+
             scriptTitleLabel.Font = EditorTheme.Font("Segoe UI", 11.5f, FontStyle.Bold);
             scriptTitleLabel.ForeColor = Color.FromArgb(241, 245, 249);
-            scriptTitleLabel.AutoSize = true;
-            scriptTitleLabel.Location = new Point(10, 8);
+            scriptTitleLabel.AutoSize = false;
+            scriptTitleLabel.AutoEllipsis = true;
+            scriptTitleLabel.Dock = DockStyle.Top;
+            scriptTitleLabel.Height = 26;
+            scriptTitleLabel.TextAlign = ContentAlignment.MiddleLeft;
             scriptTitleLabel.Text = "No script selected";
 
             scriptStatusLabel.Font = EditorTheme.Font("Segoe UI", 8.75f);
             scriptStatusLabel.ForeColor = Color.FromArgb(156, 163, 175);
-            scriptStatusLabel.AutoSize = true;
-            scriptStatusLabel.Location = new Point(12, 36);
+            scriptStatusLabel.AutoSize = false;
+            scriptStatusLabel.AutoEllipsis = true;
+            scriptStatusLabel.Dock = DockStyle.Top;
+            scriptStatusLabel.Height = 22;
+            scriptStatusLabel.TextAlign = ContentAlignment.MiddleLeft;
             scriptStatusLabel.Text = "Select or open a script from the library.";
+
+            titlePanel.Controls.Add(scriptStatusLabel);
+            titlePanel.Controls.Add(scriptTitleLabel);
 
             var actionsFlow = new FlowLayoutPanel
             {
@@ -422,8 +466,7 @@ namespace AirstrikeStudio
                 assembleBtn, checkSyntaxBtn, snippetsBtn, routineJumpCombo, targetEngineCombo, moreToolsBtn, sidebarToggleBtn
             });
 
-            topPanel.Controls.Add(scriptTitleLabel);
-            topPanel.Controls.Add(scriptStatusLabel);
+            topPanel.Controls.Add(titlePanel);
             topPanel.Controls.Add(actionsFlow);
             return topPanel;
         }
@@ -445,11 +488,11 @@ namespace AirstrikeStudio
             snippetsMenu.Items.Add("Cooldown Timer (frametime)", null, (s, e) => insertSnippet(
                 "v17 += frametime;\r\nif (v17 >= 1.0) {\r\n    v17 = 0;\r\n    // action here\r\n}\r\n"));
             snippetsMenu.Items.Add("Fire Weapon + Sound", null, (s, e) => insertSnippet(
-                "StartSound(\"sounds/laser.wav\");\r\nShoot(\"p_wpn_laser\", \"tag_gun1\", v18);\r\n"));
-            snippetsMenu.Items.Add("Waypoint Patrol (MoveToNextWP)", null, (s, e) => insertSnippet(
-                "if (!MoveToNextWP(self.f11)) {\r\n    return;\r\n}\r\n"));
+                "StartSound(\"sounds/laser.wav\");\r\nShoot(\"e_wpn_laser_orange_small\", \"tag_gun1\", v20);\r\n"));
+            snippetsMenu.Items.Add("Waypoint Patrol (lMoveToNextWP)", null, (s, e) => insertSnippet(
+                "latent lMoveToNextWP(1);\r\nif (self.f37 > 0) {\r\n    latent sleep(self.f37);\r\n}\r\n"));
             snippetsMenu.Items.Add("Death Explosion & Cleanup (self.f4)", null, (s, e) => insertSnippet(
-                "if (self.f4) {\r\n    create(\"p_expl1\", self.f5);\r\n    remove();\r\n    return;\r\n}\r\n"));
+                "if (self.f4) {\r\n    create(\"expl1\", self.f5);\r\n    remove(self);\r\n    return;\r\n}\r\n"));
             snippetsMenu.Items.Add("Spawn Unit / Pickup (create)", null, (s, e) => insertSnippet(
                 "create(\"item_health\", self.f5);\r\n"));
             snippetsBtn.Click += (s, e) => snippetsMenu.Show(snippetsBtn, 0, snippetsBtn.Height);
@@ -525,6 +568,7 @@ namespace AirstrikeStudio
             moreToolsMenu.Items.Add("Zoom Out (Ctrl+-)", null, (s, e) => { sourceEditor.ZoomOut(); asmEditor.ZoomOut(); });
             moreToolsMenu.Items.Add("Reset Zoom (Ctrl+0)", null, (s, e) => { sourceEditor.ResetZoom(); asmEditor.ResetZoom(); });
             moreToolsMenu.Items.Add(new ToolStripSeparator());
+            moreToolsMenu.Items.Add("Sync Headers (slots / globals / functions)", null, (s, e) => SyncScriptHeaders());
             moreToolsMenu.Items.Add("Compile Source to ASM View", null, (s, e) => CompileSourceToAsmPreview());
             moreToolsMenu.Items.Add("Export Decompiled C (.c)…", null, (s, e) => ExportFile(false));
             moreToolsMenu.Items.Add("Export Assembly (.asm)…", null, (s, e) => ExportFile(true));
@@ -793,13 +837,20 @@ namespace AirstrikeStudio
             autoCompleteList.SelectedIndexChanged += (s, e) =>
             {
                 if (autoCompleteList.SelectedIndex < 0 || autoCompleteList.SelectedItem == null) return;
-                string fnName = autoCompleteList.SelectedItem.ToString().Split(' ')[0];
-                var b = EngineBuiltinCatalog.Find(fnName);
-                if (b != null)
+                string item = autoCompleteList.SelectedItem.ToString();
+                string token = item.Split(' ')[0];
+                Point p = autoCompleteList.Location;
+                if (autoCompleteFieldMode && token.StartsWith("f", StringComparison.OrdinalIgnoreCase)
+                    && int.TryParse(token.Substring(1), out int fIdx))
                 {
-                    Point p = autoCompleteList.Location;
-                    autoCompleteTip.Show(b.TooltipText, editorContainer, p.X + autoCompleteList.Width + 5, p.Y, 5000);
+                    var fi = EngineBuiltinCatalog.FindEntityField(fIdx);
+                    if (fi != null)
+                        autoCompleteTip.Show(fi.TooltipText, editorContainer, p.X + autoCompleteList.Width + 5, p.Y, 6000);
+                    return;
                 }
+                var b = EngineBuiltinCatalog.Find(token);
+                if (b != null)
+                    autoCompleteTip.Show(b.TooltipText, editorContainer, p.X + autoCompleteList.Width + 5, p.Y, 5000);
             };
 
             editorContainer.Controls.Add(autoCompleteList);
@@ -866,9 +917,37 @@ namespace AirstrikeStudio
             {
                 if (e.KeyChar == '(')
                     BeginInvoke((Action)(() => CheckParamHint(box)));
+                else if (e.KeyChar == '.')
+                    BeginInvoke((Action)(() => TriggerAutocomplete(box, false)));
             };
 
             box.MouseDown += (s, e) => { autoCompleteList.Visible = false; };
+        }
+
+        private bool autoCompleteFieldMode;
+
+        private bool TryDetectEntityFieldPrefix(string text, int cursor, out int replaceStart, out string prefix)
+        {
+            replaceStart = cursor;
+            prefix = "";
+            int start = cursor;
+            while (start > 0 && (char.IsLetterOrDigit(text[start - 1]) || text[start - 1] == '_'))
+                start--;
+            if (start <= 0 || text[start - 1] != '.') return false;
+
+            int baseEnd = start - 1;
+            int baseStart = baseEnd;
+            while (baseStart > 0 && (char.IsLetterOrDigit(text[baseStart - 1]) || text[baseStart - 1] == '_'))
+                baseStart--;
+            string baseId = text.Substring(baseStart, baseEnd - baseStart);
+            bool isEntity = baseId == "self" || baseId == "player" || baseId == "other"
+                || baseId == "player1" || baseId == "player2"
+                || Regex.IsMatch(baseId, @"^v\d+$");
+            if (!isEntity) return false;
+
+            replaceStart = start;
+            prefix = text.Substring(start, cursor - start);
+            return true;
         }
 
         private void TriggerAutocomplete(TextBoxBase box, bool force)
@@ -876,6 +955,29 @@ namespace AirstrikeStudio
             int cursor = box.SelectionStart;
             if (cursor < 0 || cursor > box.TextLength) { autoCompleteList.Visible = false; return; }
 
+            // Entity field completion after `self.`, `player.`, `other.`, etc.
+            if (box == sourceBox && TryDetectEntityFieldPrefix(box.Text, cursor, out int fieldStart, out string fieldPrefix))
+            {
+                var fields = EngineBuiltinCatalog.FilterEntityFields(fieldPrefix);
+                if (fields.Count == 0)
+                {
+                    autoCompleteList.Visible = false;
+                    return;
+                }
+                autoCompleteFieldMode = true;
+                autoCompleteList.BeginUpdate();
+                autoCompleteList.Items.Clear();
+                foreach (var f in fields)
+                    autoCompleteList.Items.Add(string.Format(CultureInfo.InvariantCulture, "{0,-6} {1,-16} {2}", f.FieldToken, f.Name, f.Type));
+                autoCompleteList.EndUpdate();
+                autoCompleteList.SelectedIndex = 0;
+
+                PositionAutocomplete(box, fieldStart);
+                autoCompleteTip.Show(fields[0].TooltipText, editorContainer, autoCompleteList.Location.X + autoCompleteList.Width + 5, autoCompleteList.Location.Y, 6000);
+                return;
+            }
+
+            autoCompleteFieldMode = false;
             int start = cursor;
             while (start > 0 && (char.IsLetterOrDigit(box.Text[start - 1]) || box.Text[start - 1] == '_'))
                 start--;
@@ -908,7 +1010,13 @@ namespace AirstrikeStudio
             autoCompleteList.EndUpdate();
             autoCompleteList.SelectedIndex = 0;
 
-            Point pt = box.GetPositionFromCharIndex(start);
+            PositionAutocomplete(box, start);
+            autoCompleteTip.Show(matches[0].TooltipText, editorContainer, autoCompleteList.Location.X + autoCompleteList.Width + 5, autoCompleteList.Location.Y, 5000);
+        }
+
+        private void PositionAutocomplete(TextBoxBase box, int charIndex)
+        {
+            Point pt = box.GetPositionFromCharIndex(charIndex);
             Point containerPt = editorContainer.PointToClient(box.PointToScreen(pt));
             int lineHeight = (int)Math.Ceiling(box.Font.GetHeight()) + 4;
             int posX = Math.Max(10, Math.Min(editorContainer.ClientSize.Width - autoCompleteList.Width - 20, containerPt.X));
@@ -919,21 +1027,31 @@ namespace AirstrikeStudio
             autoCompleteList.Location = new Point(posX, posY);
             autoCompleteList.Visible = true;
             autoCompleteList.BringToFront();
-
-            autoCompleteTip.Show(matches[0].TooltipText, editorContainer, posX + autoCompleteList.Width + 5, posY, 5000);
         }
 
         private void CommitAutocomplete(TextBoxBase box)
         {
             if (!autoCompleteList.Visible || autoCompleteList.SelectedIndex < 0) return;
-            string fnName = autoCompleteList.SelectedItem.ToString().Split(' ')[0];
-            var b = EngineBuiltinCatalog.Find(fnName);
-            if (b == null) return;
+            string token = autoCompleteList.SelectedItem.ToString().Split(' ')[0];
 
             int cursor = box.SelectionStart;
             int start = cursor;
             while (start > 0 && (char.IsLetterOrDigit(box.Text[start - 1]) || box.Text[start - 1] == '_'))
                 start--;
+
+            if (autoCompleteFieldMode)
+            {
+                box.Select(start, cursor - start);
+                box.SelectedText = token;
+                box.SelectionStart = start + token.Length;
+                box.SelectionLength = 0;
+                autoCompleteList.Visible = false;
+                autoCompleteTip.Hide(editorContainer);
+                return;
+            }
+
+            var b = EngineBuiltinCatalog.Find(token);
+            if (b == null) return;
 
             box.Select(start, cursor - start);
             box.SelectedText = b.Name + "()";
@@ -1582,7 +1700,36 @@ namespace AirstrikeStudio
                 }
             }
 
+            // Show entity field documentation when cursor is on `.f<N>` (e.g. self.f34, player.f5)
+            if (activeBox == sourceBox && TryFindEntityFieldAtCaret(activeBox.Text, activeBox.SelectionStart, out var fieldInfo))
+            {
+                apiHintBar.BackColor = Color.FromArgb(37, 37, 42);
+                apiHintBar.ForeColor = Color.FromArgb(156, 220, 254);
+                apiHintBar.Text = string.Format(CultureInfo.InvariantCulture,
+                    "ℹ .{0} ({1} : {2}) — {3}", fieldInfo.FieldToken, fieldInfo.Name, fieldInfo.Type, fieldInfo.Description);
+                apiHintBar.Visible = true;
+                return;
+            }
+
             apiHintBar.Visible = false;
+        }
+
+        private static bool TryFindEntityFieldAtCaret(string text, int caret, out EngineBuiltinCatalog.EntityFieldInfo info)
+        {
+            info = null;
+            if (string.IsNullOrEmpty(text) || caret < 0 || caret > text.Length) return false;
+            int start = caret;
+            while (start > 0 && (char.IsLetterOrDigit(text[start - 1]) || text[start - 1] == '_')) start--;
+            int end = caret;
+            while (end < text.Length && (char.IsLetterOrDigit(text[end]) || text[end] == '_')) end++;
+            if (start <= 0 || text[start - 1] != '.' || end <= start + 1) return false;
+            string tok = text.Substring(start, end - start);
+            if ((tok[0] == 'f' || tok[0] == 'F') && int.TryParse(tok.Substring(1), out int idx))
+            {
+                info = EngineBuiltinCatalog.FindEntityField(idx);
+                return info != null;
+            }
+            return false;
         }
 
         private StatusStrip BuildStatusFooter()
@@ -1843,12 +1990,18 @@ namespace AirstrikeStudio
                 for (int i = 0; i < scriptList.Items.Count; i++)
                 {
                     if (scriptList.Items[i] is ScriptItem it &&
-                        (it.RelativePath.Equals(preselectPath, StringComparison.OrdinalIgnoreCase)
+                        (it.FullPath.Equals(preselectPath, StringComparison.OrdinalIgnoreCase)
+                         || it.RelativePath.Equals(preselectPath, StringComparison.OrdinalIgnoreCase)
                          || it.FileName.Equals(Path.GetFileName(preselectPath), StringComparison.OrdinalIgnoreCase)))
                     {
                         scriptList.SelectedIndex = i;
                         return;
                     }
+                }
+                if (File.Exists(preselectPath))
+                {
+                    LoadScript(preselectPath, Path.GetFileName(preselectPath));
+                    return;
                 }
             }
 
@@ -1995,8 +2148,29 @@ namespace AirstrikeStudio
                 asmEditor.ClearErrorLine();
                 PopulateRoutineJumpList();
                 UpdateCursorInfo();
+
+                if (fromSource)
+                {
+                    bool targetOriginal = targetEngineCombo != null
+                        && (targetEngineCombo.SelectedIndex == 1
+                            || (targetEngineCombo.SelectedIndex == 0 && IsOriginalGameFolder(assets?.Root)));
+                    var warnings = ScriptStaticAnalyzer.Analyze(sourceBox.Text, targetOriginal);
+                    if (warnings.Count > 0)
+                    {
+                        scriptStatusLabel.Text = string.Format(CultureInfo.InvariantCulture,
+                            "⚠ Syntax OK — {0} warning(s) ({1:N0} bytes, {2} ops).",
+                            warnings.Count, bytes.Length, built.Code.Count);
+                        scriptStatusLabel.ForeColor = Color.FromArgb(253, 224, 71);
+                        string msg = string.Join("\r\n", warnings.Select((w, i) => (i + 1) + ". " + w.ToString()));
+                        MessageBox.Show(this,
+                            "Script compiled cleanly, but static analysis found " + warnings.Count + " warning(s):\r\n\r\n" + msg,
+                            "Script Static Analysis Warnings", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                        return;
+                    }
+                }
+
                 scriptStatusLabel.Text = string.Format(CultureInfo.InvariantCulture,
-                    "✔ Syntax OK ({0}) — {1:N0} bytes, {2} instructions (not saved to disk).",
+                    "✔ Syntax & checks OK ({0}) — {1:N0} bytes, {2} instructions (not saved to disk).",
                     fromSource ? "C-Source" : "ASM", bytes.Length, built.Code.Count);
                 scriptStatusLabel.ForeColor = Color.FromArgb(134, 239, 172);
             }
@@ -2007,6 +2181,24 @@ namespace AirstrikeStudio
                 TryJumpToErrorLine(ex.Message, fromSource);
                 MessageBox.Show(this, ex.Message, fromSource ? "C-Source Syntax Error" : "Assembly Syntax Error", MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
+        }
+
+        private void SyncScriptHeaders()
+        {
+            editorTabs.SelectedIndex = 0;
+            var res = ScriptHeaderSync.SyncHeaders(sourceBox.Text);
+            if (res.Item2.Count == 0)
+            {
+                scriptStatusLabel.Text = "✔ Headers already in sync (slots, globals, functions).";
+                scriptStatusLabel.ForeColor = Color.FromArgb(134, 239, 172);
+                return;
+            }
+            sourceUndo?.PushSnapshot();
+            sourceBox.Text = res.Item1;
+            SetDirty(true);
+            lastEditedFromSource = true;
+            scriptStatusLabel.Text = "✔ Synced headers: " + string.Join("; ", res.Item2);
+            scriptStatusLabel.ForeColor = Color.FromArgb(134, 239, 172);
         }
 
         private void RestoreFromBackup()

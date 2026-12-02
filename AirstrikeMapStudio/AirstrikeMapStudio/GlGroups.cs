@@ -117,6 +117,87 @@ namespace AirstrikeStudio
             SetObjectSelection(ids);
         }
 
+        /// <summary>
+        /// Reflects a 12-step facing index (<c>Setting6</c>, 30° CCW steps) across the
+        /// X axis (<paramref name="horizontal"/> = true) or Y axis (false).
+        /// </summary>
+        public static byte MirrorFacing(byte facing, bool horizontal)
+        {
+            int f = ((facing % 12) + 12) % 12;
+            return horizontal
+                ? (byte)((6 - f + 12) % 12)
+                : (byte)((12 - f) % 12);
+        }
+
+        /// <summary>
+        /// Mirrors the current selection (positions, facing angles, and optional Bézier routes)
+        /// across its centroid horizontally (flip X) or vertically (flip Y).
+        /// </summary>
+        public void MirrorGroup(bool horizontal, bool routes = true)
+        {
+            var ids = SelectedObjects;
+            if (ids.Length == 0 || CommitGroup == null || objectDrag || routeDrag) return;
+
+            double px = ids.Average(i => (double)map.Objects[i].X);
+            double py = ids.Average(i => (double)map.Objects[i].Y);
+
+            Func<double, double, double[]> reflect = horizontal
+                ? (Func<double, double, double[]>)((x, y) => new[] { 2.0 * px - x, y })
+                : (x, y) => new[] { x, 2.0 * py - y };
+
+            var draft = map.Clone();
+            foreach (int i in ids)
+            {
+                var p = draft.Objects[i];
+                var at = reflect(p.X, p.Y);
+                int nx = (int)Math.Round(at[0]);
+                int ny = (int)Math.Round(at[1]);
+
+                if (nx < short.MinValue || ny < short.MinValue || nx > short.MaxValue || ny > short.MaxValue)
+                    throw new ArgumentException("Mirror would move an object outside the 16-bit coordinate range.");
+
+                ObjectZ(map.Objects[i], nx, ny);
+                p.X = (short)nx;
+                p.Y = (short)ny;
+                p.Setting6 = MirrorFacing(p.Setting6, horizontal);
+
+                if (routes && p.Route.Count > 0)
+                    RouteRotation.ApplyAroundSpawns(p.Route, reflect, map.Width, map.Height);
+            }
+
+            PendingUndoLabel = $"Mirror {ids.Length} object{(ids.Length == 1 ? "" : "s")} ({(horizontal ? "Horizontal" : "Vertical")})";
+            SyncPlacements(CommitGroup(draft));
+            SetObjectSelection(ids);
+            (FindForm() as GlTerrainWindow)?.ShowToast(
+                $"✔ Mirrored {ids.Length} object{(ids.Length == 1 ? "" : "s")} {(horizontal ? "horizontally (X)" : "vertically (Y)")}.");
+        }
+
+        /// <summary>
+        /// Captures the current selection as a reusable <see cref="PrefabStamp"/>.
+        /// </summary>
+        public PrefabStamp CaptureSelectedPrefab(string name = null)
+        {
+            return PrefabStamp.Capture(map, SelectedObjects, name);
+        }
+
+        /// <summary>
+        /// Stamps a <see cref="PrefabStamp"/> at the given grid coordinate, commits as a
+        /// single named undo entry, and selects all newly created objects.
+        /// </summary>
+        public void StampPrefabAt(PrefabStamp stamp, int targetX, int targetY)
+        {
+            if (stamp == null || stamp.Entries.Count == 0 || CommitGroup == null || objectDrag || routeDrag) return;
+
+            var draft = map.Clone();
+            int[] added = stamp.StampInto(draft, targetX, targetY);
+
+            PendingUndoLabel = $"Stamp prefab: {stamp.Name} ({added.Length} obj)";
+            SyncPlacements(CommitGroup(draft));
+            SetObjectSelection(added);
+            (FindForm() as GlTerrainWindow)?.ShowToast(
+                $"✔ Stamped prefab '{stamp.Name}' ({added.Length} object{(added.Length == 1 ? "" : "s")}) at ({targetX}, {targetY}).");
+        }
+
         public void ArrangeGroup(bool xAxis, bool distribute)
         {
             var ids = SelectedObjects;

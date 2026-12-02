@@ -12,9 +12,11 @@ namespace AirstrikeStudio
 {
     public sealed partial class GlTerrainWindow
     {
+        private ScriptStudioDialog scriptStudioWindow;
+
         /// <summary>
-        /// Opens the built-in Script Studio dialog for inspecting, editing,
-        /// decompiling, and assembling .scr scripts.
+        /// Opens the built-in Script Studio window (modeless) for inspecting, editing,
+        /// decompiling, and compiling .scr scripts side-by-side with the 3D map editor.
         /// </summary>
         public void OpenScriptInspector()
         {
@@ -22,14 +24,24 @@ namespace AirstrikeStudio
         }
 
         /// <summary>
-        /// Opens the built-in Script Studio dialog, optionally pre-selecting <paramref name="targetScript"/>.
+        /// Opens or focuses the modeless Script Studio window, optionally selecting <paramref name="targetScript"/>.
         /// </summary>
         public void OpenScriptStudio(string targetScript = null)
         {
-            using (var dialog = new ScriptStudioDialog(inspectorAssets, Preview, draft => Preview.ApplyProperties(draft), targetScript))
+            if (scriptStudioWindow != null && !scriptStudioWindow.IsDisposed)
             {
-                dialog.ShowDialog(this);
+                if (scriptStudioWindow.WindowState == FormWindowState.Minimized)
+                    scriptStudioWindow.WindowState = FormWindowState.Normal;
+                scriptStudioWindow.BringToFront();
+                scriptStudioWindow.Activate();
+                if (!string.IsNullOrEmpty(targetScript))
+                    scriptStudioWindow.OpenOrSelectScript(targetScript);
+                return;
             }
+
+            scriptStudioWindow = new ScriptStudioDialog(inspectorAssets, Preview, draft => Preview.ApplyProperties(draft), targetScript);
+            scriptStudioWindow.FormClosed += (s, e) => scriptStudioWindow = null;
+            scriptStudioWindow.Show(this);
         }
 
         /// <summary>

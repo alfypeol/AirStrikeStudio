@@ -237,6 +237,11 @@ namespace AirstrikeStudio
 
         /// <summary>
         /// Undo/redo hook. Guards against in-progress strokes so the undo
+        /// Optional descriptive label for the next CommitGroup / CommitTerrain undo entry.
+        public string PendingUndoLabel;
+
+        /// <summary>
+        /// Runs the next undo or redo step. Blocked during any live drag so the
         /// stack can't desync from the scratch buffers.
         /// </summary>
         public void HistoryMove(bool redo)
@@ -246,9 +251,16 @@ namespace AirstrikeStudio
             CancelPlacement();
             SetObjectSelection(new int[0]);
 
+            var win = FindForm() as GlTerrainWindow;
+            string label = redo ? (win?.CurrentRedoLabel ?? "") : (win?.CurrentUndoLabel ?? "");
+
             var action = redo ? RedoMove : UndoMove;
             if (action != null)
+            {
                 SyncPlacements(action());
+                if (win != null && !string.IsNullOrEmpty(label))
+                    win.ShowToast((redo ? "↷ Redid: " : "↶ Undid: ") + label);
+            }
         }
     }
 }

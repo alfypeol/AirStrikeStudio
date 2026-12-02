@@ -74,6 +74,8 @@ namespace AirstrikeStudio
 
         private readonly Dictionary<int, List<Point3D[]>> contextRoutes =
             new Dictionary<int, List<Point3D[]>>();
+        private readonly Dictionary<int, Rect3D> contextRouteBounds =
+            new Dictionary<int, Rect3D>();
         private Map cachedRouteMap;
         private int drawingRouteOwner = -1;
         private int routeOwner = -1;
@@ -110,6 +112,7 @@ namespace AirstrikeStudio
             if (!ReferenceEquals(cachedRouteMap, map))
             {
                 contextRoutes.Clear();
+                contextRouteBounds.Clear();
                 cachedRouteMap = map;
             }
             if (contextRoutes.TryGetValue(index, out var cached)) return cached;
@@ -155,6 +158,28 @@ namespace AirstrikeStudio
             }
 
             contextRoutes[index] = result;
+
+            var bounds = Rect3D.Empty;
+            for (int s = 0; s < result.Count; s++)
+            {
+                var pts = result[s];
+                for (int j = 0; j < pts.Length; j++)
+                {
+                    if (!RouteFinite(pts[j].X) || !RouteFinite(pts[j].Y)) continue;
+                    bounds.Union(new Point3D(
+                        MapWorld.RouteX(pts[j].X),
+                        MapWorld.RouteY(pts[j].Y),
+                        pts[j].Z));
+                }
+            }
+            if (!bounds.IsEmpty)
+            {
+                const double pad = 12.0;
+                bounds = new Rect3D(
+                    bounds.X - pad, bounds.Y - pad, bounds.Z - pad,
+                    bounds.SizeX + pad * 2, bounds.SizeY + pad * 2, bounds.SizeZ + pad * 2);
+            }
+            contextRouteBounds[index] = bounds;
             return result;
         }
 
@@ -170,10 +195,14 @@ namespace AirstrikeStudio
             {
                 if (index == SelectedIndex) continue;
 
+                var segments = ContextRoute(index);
+                if (FrustumCulling && currentFrustum.IsValid
+                    && contextRouteBounds.TryGetValue(index, out var rb) && !rb.IsEmpty
+                    && !currentFrustum.IntersectsAabb(rb.X, rb.Y, rb.Z, rb.X + rb.SizeX, rb.Y + rb.SizeY, rb.Z + rb.SizeZ))
+                    continue;
+
                 Color color = colors[index % colors.Length];
                 glColor4f(color.R / 255f, color.G / 255f, color.B / 255f, 1);
-
-                var segments = ContextRoute(index);
                 for (int k = 0; k < segments.Count; k++)
                 {
                     var points = segments[k];

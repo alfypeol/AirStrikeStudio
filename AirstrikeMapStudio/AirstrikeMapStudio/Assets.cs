@@ -1,10 +1,11 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text.RegularExpressions;
+using System.Threading.Tasks;
 
 namespace AirstrikeStudio
 {
@@ -142,10 +143,50 @@ namespace AirstrikeStudio
         // Thumbnail cache
         // ═════════════════════════════════════════════════════════════════
 
+        private bool disposed;
+
+        public bool TryGetCached(string name, out ModelImage image)
+        {
+            lock (images)
+                return images.TryGetValue(name, out image);
+        }
+
         public ModelImage Get(string name)
         {
-            if (images.TryGetValue(name, out var cached)) return cached;
+            lock (images)
+            {
+                if (images.TryGetValue(name, out var cached)) return cached;
+            }
 
+            ModelImage image = RenderForName(name);
+
+            lock (images)
+            {
+                if (disposed)
+                {
+                    image?.Image?.Dispose();
+                    return null;
+                }
+                if (images.TryGetValue(name, out var existing))
+                {
+                    image?.Image?.Dispose();
+                    return existing;
+                }
+                images[name] = image;
+                return image;
+            }
+        }
+
+        public Task<ModelImage> GetAsync(string name)
+        {
+            if (TryGetCached(name, out var cached))
+                return Task.FromResult(cached);
+
+            return Task.Run(() => Get(name));
+        }
+
+        private ModelImage RenderForName(string name)
+        {
             ModelImage image = null;
             if (Definitions.TryGetValue(name, out var d) && d.Model.Length > 0 && d.Skin.Length > 0)
             {
@@ -155,19 +196,22 @@ namespace AirstrikeStudio
                 }
                 catch (Exception e)
                 {
-                    Warnings.Add(name + ": " + e.Message);
+                    lock (Warnings)
+                        Warnings.Add(name + ": " + e.Message);
                 }
             }
-
-            images[name] = image;
             return image;
         }
 
         public void Dispose()
         {
-            foreach (var v in images.Values)
-                if (v != null) v.Image.Dispose();
-            images.Clear();
+            lock (images)
+            {
+                disposed = true;
+                foreach (var v in images.Values)
+                    if (v != null) v.Image.Dispose();
+                images.Clear();
+            }
         }
 
         // ═════════════════════════════════════════════════════════════════

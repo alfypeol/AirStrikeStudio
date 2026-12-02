@@ -38,6 +38,8 @@ namespace AirstrikeStudio
             new ShortcutEntry { Category = "Camera & Navigation", Keys = "Ctrl+Shift+F", Action = "Focus & frame currently selected object(s)" },
             new ShortcutEntry { Category = "Camera & Navigation", Keys = "Ctrl+1 .. Ctrl+5", Action = "Save current camera view to bookmark slot 1–5" },
             new ShortcutEntry { Category = "Camera & Navigation", Keys = "1 .. 5", Action = "Jump camera to saved bookmark slot 1–5" },
+            new ShortcutEntry { Category = "Camera & Navigation", Keys = "F8", Action = "Toggle Corridor Scroll Preview (real 42 u/s engine scroll speed)" },
+            new ShortcutEntry { Category = "Camera & Navigation", Keys = "F9", Action = "Toggle right Inspector panel (full-width 3D viewport)" },
 
             // Selection & Objects
             new ShortcutEntry { Category = "Selection & Objects", Keys = "Ctrl+F", Action = "Quick Find / Filter placed objects (type, script, drop, route, OOB)" },
@@ -47,6 +49,7 @@ namespace AirstrikeStudio
             new ShortcutEntry { Category = "Selection & Objects", Keys = "Ctrl+D", Action = "Duplicate selected object(s) and arm click-to-place" },
             new ShortcutEntry { Category = "Selection & Objects", Keys = "Ctrl+Shift+D", Action = "Instant clone selected object(s) at +2, +2 offset" },
             new ShortcutEntry { Category = "Selection & Objects", Keys = "Ctrl+T", Action = "Numeric translate / move selected object(s) to coordinates" },
+            new ShortcutEntry { Category = "Selection & Objects", Keys = "Ctrl+Alt+H / Ctrl+Alt+V", Action = "Mirror selected object(s), facing & Bézier routes horizontally / vertically" },
             new ShortcutEntry { Category = "Selection & Objects", Keys = "R  or  [ / ]", Action = "Rotate pending placement preview by 30° steps" },
             new ShortcutEntry { Category = "Selection & Objects", Keys = "Delete", Action = "Delete selected object(s) or active waypoint" },
             new ShortcutEntry { Category = "Selection & Objects", Keys = "Esc / Right-Click Tap", Action = "Cancel active tool/placement or deselect" },
@@ -77,7 +80,7 @@ namespace AirstrikeStudio
             new ShortcutEntry { Category = "Script Studio IDE", Keys = "Ctrl+ / Ctrl- / Ctrl+0", Action = "Zoom editor font in / out / reset" },
         };
 
-        public const string Guide = @"AIRSTRIKE MAP STUDIO v1.3.0 — 3D WORKSPACE GUIDE
+        public const string Guide = @"AIRSTRIKE MAP STUDIO v1.4.0 — 3D WORKSPACE GUIDE
 
 GETTING STARTED
 • Open a .hsc map or create a new map with an environment preset (File -> New / Open).
@@ -370,7 +373,7 @@ SCRIPT STUDIO IDE (Ctrl+Shift+E / Ctrl+Alt+S)
                 };
                 var appVersion = new Label
                 {
-                    Text = "Version 1.3.0 — Dual-Engine Edition (x86)",
+                    Text = "Version 1.4.0 — Dual-Engine Edition (x86)",
                     Font = EditorTheme.Font("Segoe UI", 9.5f, FontStyle.Regular),
                     ForeColor = Color.FromArgb(170, 195, 230),
                     AutoSize = true,
