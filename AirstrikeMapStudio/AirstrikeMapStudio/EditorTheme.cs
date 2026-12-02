@@ -140,6 +140,7 @@ namespace AirstrikeStudio
 
         private static readonly ConditionalWeakTable<TabControl, DarkTabPainter> TabPainters = new ConditionalWeakTable<TabControl, DarkTabPainter>();
         private static readonly ConditionalWeakTable<Button, object> ButtonPaintHooks = new ConditionalWeakTable<Button, object>();
+        private static readonly ConditionalWeakTable<ListView, object> ListViewDrawHooks = new ConditionalWeakTable<ListView, object>();
 
         [StructLayout(LayoutKind.Sequential)]
         private struct PAINTSTRUCT
@@ -175,6 +176,50 @@ namespace AirstrikeStudio
             var painter = TabPainters.GetValue(tabControl, tc => new DarkTabPainter(tc));
             painter.Enabled = dark;
             tabControl.Invalidate();
+        }
+
+        /// <summary>
+        /// Owner-draws <see cref="ListView"/> column headers in Dark Mode so they match the dark slate theme
+        /// instead of rendering a bright white system header strip, while reverting to native drawing in Light Mode.
+        /// </summary>
+        public static void ApplyDarkListView(ListView lv, bool dark)
+        {
+            if (lv == null || lv.IsDisposed) return;
+
+            if (!ListViewDrawHooks.TryGetValue(lv, out _))
+            {
+                ListViewDrawHooks.Add(lv, new object());
+                lv.DrawColumnHeader += (s, e) =>
+                {
+                    if (!IsDarkMode)
+                    {
+                        e.DrawDefault = true;
+                        return;
+                    }
+                    using (var bg = new SolidBrush(Color.FromArgb(30, 41, 59)))
+                    using (var pen = new Pen(Color.FromArgb(51, 65, 85)))
+                    {
+                        e.Graphics.FillRectangle(bg, e.Bounds);
+                        e.Graphics.DrawLine(pen, e.Bounds.Left, e.Bounds.Bottom - 1, e.Bounds.Right, e.Bounds.Bottom - 1);
+                        e.Graphics.DrawLine(pen, e.Bounds.Right - 1, e.Bounds.Top + 2, e.Bounds.Right - 1, e.Bounds.Bottom - 3);
+                    }
+                    var textRect = new Rectangle(e.Bounds.X + 5, e.Bounds.Y, Math.Max(0, e.Bounds.Width - 8), e.Bounds.Height);
+                    TextRenderer.DrawText(
+                        e.Graphics,
+                        e.Header?.Text ?? "",
+                        lv.Font,
+                        textRect,
+                        Color.FromArgb(203, 213, 225),
+                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+                };
+                lv.DrawItem += (s, e) => { e.DrawDefault = true; };
+                lv.DrawSubItem += (s, e) => { e.DrawDefault = true; };
+            }
+
+            lv.OwnerDraw = dark;
+            lv.BackColor = dark ? Color.FromArgb(15, 23, 42) : SystemColors.Window;
+            lv.ForeColor = dark ? Color.FromArgb(226, 232, 240) : SystemColors.WindowText;
+            lv.Invalidate();
         }
 
         /// <summary>
@@ -352,7 +397,11 @@ namespace AirstrikeStudio
                     cb.BackColor = bgInput;
                     cb.ForeColor = fgPrimary;
                 }
-                else if (ctrl is TextBox || ctrl is ListBox || ctrl is ListView || ctrl is TreeView || ctrl is NumericUpDown)
+                else if (ctrl is ListView lv)
+                {
+                    ApplyDarkListView(lv, true);
+                }
+                else if (ctrl is TextBox || ctrl is ListBox || ctrl is TreeView || ctrl is NumericUpDown)
                 {
                     ctrl.BackColor = bgInput;
                     ctrl.ForeColor = fgPrimary;

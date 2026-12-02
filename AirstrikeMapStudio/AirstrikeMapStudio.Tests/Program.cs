@@ -758,26 +758,69 @@ namespace AirstrikeMapStudio.Tests
             Check(!AppUpdater.IsNewerVersion(new Version(1, 4, 0, 0), new Version(1, 4, 0, 0)), "AppUpdater.IsNewerVersion false on equal");
             Check(!AppUpdater.IsNewerVersion(new Version(1, 4, 0, 0), new Version(1, 3, 9, 0)), "AppUpdater.IsNewerVersion false on older");
 
+            Check(AppUpdater.IsTrustedGitHubUrl("https://github.com/alfypeol/AirStrikeStudio/releases/download/v1.5.0/app.zip"),
+                "AppUpdater.IsTrustedGitHubUrl accepts github.com HTTPS");
+            Check(AppUpdater.IsTrustedGitHubUrl("https://objects.githubusercontent.com/some/asset.zip"),
+                "AppUpdater.IsTrustedGitHubUrl accepts *.githubusercontent.com HTTPS");
+            Check(!AppUpdater.IsTrustedGitHubUrl("http://github.com/alfypeol/app.zip"),
+                "AppUpdater.IsTrustedGitHubUrl rejects plain HTTP");
+            Check(!AppUpdater.IsTrustedGitHubUrl("https://evil.example.com/app.zip"),
+                "AppUpdater.IsTrustedGitHubUrl rejects non-GitHub host");
+
+            string digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+            Check(AppUpdater.ExtractSha256FromText("SHA256: " + digest.ToUpperInvariant()) == digest,
+                "AppUpdater.ExtractSha256FromText parses labeled SHA256");
+            Check(AppUpdater.ExtractSha256FromText(digest + "  AirStrikeMapStudio_v1.5.0_x86.zip") == digest,
+                "AppUpdater.ExtractSha256FromText parses bare sha256sum line");
+
             string sampleJson = @"{
                 ""tag_name"": ""v1.5.0"",
                 ""name"": ""AirStrike Map Studio v1.5.0"",
-                ""body"": ""- Auto updater\n- Faster viewport"",
+                ""body"": ""- Auto updater\n- Faster viewport\nSHA256: " + digest + @""",
                 ""html_url"": ""https://github.com/alfypeol/AirStrikeStudio/releases/tag/v1.5.0"",
                 ""assets"": [
-                    { ""name"": ""notes.txt"", ""size"": 123, ""browser_download_url"": ""https://example.com/notes.txt"" },
-                    { ""name"": ""AirStrikeMapStudio_v1.5.0_src.zip"", ""size"": 500000, ""browser_download_url"": ""https://example.com/src.zip"" },
-                    { ""name"": ""AirStrikeMapStudio_v1.5.0_x86.zip"", ""size"": 16500000, ""browser_download_url"": ""https://example.com/x86.zip"" }
+                    { ""name"": ""notes.txt"", ""size"": 123, ""browser_download_url"": ""https://github.com/alfypeol/AirStrikeStudio/releases/download/v1.5.0/notes.txt"" },
+                    { ""name"": ""AirStrikeMapStudio_v1.5.0_x86.zip"", ""size"": 16500000, ""browser_download_url"": ""https://github.com/alfypeol/AirStrikeStudio/releases/download/v1.5.0/AirStrikeMapStudio_v1.5.0_x86.zip"" },
+                    { ""name"": ""AirStrikeMapStudio_v1.5.0_x86.zip.sha256"", ""size"": 96, ""browser_download_url"": ""https://github.com/alfypeol/AirStrikeStudio/releases/download/v1.5.0/AirStrikeMapStudio_v1.5.0_x86.zip.sha256"" },
+                    { ""name"": ""untrusted_x86.zip"", ""size"": 100, ""browser_download_url"": ""https://evil.example.com/untrusted_x86.zip"" }
                 ]
             }";
             var rel = AppUpdater.ParseReleaseJson(sampleJson);
             Check(rel != null && rel.TagName == "v1.5.0" && rel.Version == new Version(1, 5, 0, 0),
                 "AppUpdater.ParseReleaseJson parses tag and version");
-            Check(rel != null && rel.AssetName == "AirStrikeMapStudio_v1.5.0_x86.zip" && rel.DownloadUrl == "https://example.com/x86.zip" && rel.AssetSizeBytes == 16500000,
-                "AppUpdater.ParseReleaseJson prefers x86 zip asset");
+            Check(rel != null && rel.AssetName == "AirStrikeMapStudio_v1.5.0_x86.zip"
+                  && rel.DownloadUrl == "https://github.com/alfypeol/AirStrikeStudio/releases/download/v1.5.0/AirStrikeMapStudio_v1.5.0_x86.zip"
+                  && rel.ChecksumUrl == "https://github.com/alfypeol/AirStrikeStudio/releases/download/v1.5.0/AirStrikeMapStudio_v1.5.0_x86.zip.sha256"
+                  && rel.ExpectedSha256 == digest
+                  && rel.AssetSizeBytes == 16500000,
+                "AppUpdater.ParseReleaseJson selects trusted x86 zip and SHA-256 metadata");
 
             string bat = AppUpdater.BuildUpdaterBatchScript(12345, @"C:\Temp\stage\extracted", @"C:\Apps\AS3D", @"C:\Temp\stage");
-            Check(bat.Contains("set \"PID=12345\"") && bat.Contains("xcopy") && bat.Contains("AirstrikeMapStudio.exe") && bat.Contains("rmdir /S /Q"),
-                "AppUpdater.BuildUpdaterBatchScript generates wait/copy/relaunch/cleanup script");
+            Check(bat.Contains("set \"PID=12345\"") && bat.Contains("xcopy") && bat.Contains("if errorlevel 1")
+                  && bat.Contains(".prev") && bat.Contains("last_update_error.log") && bat.Contains("rmdir /S /Q"),
+                "AppUpdater.BuildUpdaterBatchScript includes logging, backup, exit-code check, and rollback");
+        }
+
+        private static void RunCampaignAndAtmosphereTests()
+        {
+            string b1 = MissionDocument.CreateDefaultBlock("Mission 1: Alpha", "m1", @"maps\level1.hsc");
+            string b2 = MissionDocument.CreateDefaultBlock("Mission 2: Beta", "m2", @"maps\level2.hsc");
+            string built = MissionDocument.BuildCampaignText("// Header comment\r\n" + b1, new[] { b2, b1 });
+            var parsed = MissionDocument.Parse(built);
+            Check(built.StartsWith("// Header comment"), "MissionDocument.BuildCampaignText preserves header comments");
+            Check(parsed.Count == 2 && MissionPreset.Quoted(parsed[0].Block, "id") == "m2" && MissionPreset.Quoted(parsed[1].Block, "id") == "m1",
+                "MissionDocument.BuildCampaignText reorders mission blocks cleanly");
+
+            string dupB = MissionDocument.CreateDefaultBlock("Mission 3: Dup", "m1", @"maps\missing.hsc");
+            var issues = CampaignManagerDialog.AuditCampaignBlocks("", new[] { b1, dupB });
+            Check(issues.Any(s => s.Contains("duplicate mission id 'm1'")),
+                "CampaignManagerDialog.AuditCampaignBlocks detects duplicate mission IDs");
+
+            var atm = new GlTerrainControl.AtmosphereState { FogEnabled = true, FogR = 0.5f, FogStart = 400, FogEnd = 800, Night = true };
+            var clone = atm.Clone();
+            clone.FogStart = 500;
+            Check(atm.FogStart == 400 && clone.FogStart == 500 && clone.Night,
+                "AtmosphereState.Clone creates independent snapshot");
         }
 
         [STAThread]
@@ -797,6 +840,7 @@ namespace AirstrikeMapStudio.Tests
             RunMirrorAndPrefabTests();
             RunEncounterStatsAndTerrainRegionTests();
             RunAutoUpdaterTests();
+            RunCampaignAndAtmosphereTests();
             RunMapRoundTripTests();
             RunScriptRoundTripTests();
 

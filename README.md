@@ -38,6 +38,14 @@ Map Studio offers full dual-engine support with zero configuration required. It 
 
 ---
 
+## What's New in v1.5.0
+
+- **Live Lighting, Fog & Water Elevation Tuner (`☀ Lighting` quick button / `View → Live Lighting & Atmosphere Tuner…`)**: Modeless floating tuner with 6 one-click atmosphere presets (`Desert Day`, `Grass Day`, `Golden Sunset`, `Night Strike`, `Arctic Fog`, `Volcanic Haze`), live fog/sky color & distance sliders, Sun & Ambient color pickers, Sun direction sliders, Night Mode, and real-time **Water Elevation (`Water Z`)** flooding/draining — all powered by **hardware GPU OpenGL lighting (`GL_LIGHT0`)** for smooth 60+ FPS dragging, with 1-click save to `maps\levels.txt`.
+- **Campaign & Levels Manager (`Map → Campaign & Levels Manager…` / `Assets & export → Campaign`)**: Full in-editor manager for `maps\levels.txt` (reorder, add, clone, delete, edit mission names/IDs/maps/music/textures/helicopters, open maps directly, and run 1-click **Audit Campaign…**) plus a built-in **Story & Briefings (`texts_v170.txt`)** editor with automatic `.bak` backups.
+- **Hardened Auto-Updater Security & Rollback**: Enforces trusted HTTPS GitHub hosts, verifies **SHA-256** checksums before extracting, logs errors, and backs up + rolls back `AirstrikeMapStudio.exe` if an update copy fails.
+- **Complete Dark Mode Polish**: Owner-drawn dark `ListView` column headers (`# | Object | X, Y`) plus Dark Mode support on `MissionSettingsDialog`.
+- **Code Hygiene**: Removed all hardcoded developer paths and empty catch blocks, and eliminated per-frame matrix allocations in `ViewFrustum`.
+
 ## What's New in v1.4.0
 
 - **One-Click GitHub Auto-Updater (`Help → Check for Updates…`)**: Checks GitHub Releases silently in the background on startup (with a non-intrusive `⬆ Update` badge when a new release is available) and downloads, verifies, and installs updates automatically while preserving your preferences and recovery backups.

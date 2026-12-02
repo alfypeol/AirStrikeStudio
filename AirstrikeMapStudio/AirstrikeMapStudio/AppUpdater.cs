@@ -6,7 +6,9 @@ using System.IO.Compression;
 using System.Net;
 using System.Net.Http;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
@@ -25,6 +27,8 @@ namespace AirstrikeStudio
         public Version Version { get; set; }
         public string AssetName { get; set; } = "";
         public string DownloadUrl { get; set; } = "";
+        public string ChecksumUrl { get; set; } = "";
+        public string ExpectedSha256 { get; set; } = "";
         public long AssetSizeBytes { get; set; }
     }
 
@@ -124,6 +128,47 @@ namespace AirstrikeStudio
         }
 
         /// <summary>
+        /// Returns true only when <paramref name="url"/> uses HTTPS and points to a trusted GitHub release host.
+        /// </summary>
+        public static bool IsTrustedGitHubUrl(string url)
+        {
+            if (string.IsNullOrWhiteSpace(url)) return false;
+            if (!Uri.TryCreate(url, UriKind.Absolute, out Uri uri)) return false;
+            if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) return false;
+            string host = uri.Host ?? "";
+            return host.Equals("github.com", StringComparison.OrdinalIgnoreCase)
+                || host.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase);
+        }
+
+        /// <summary>
+        /// Extracts a 64-character hex SHA-256 digest from a checksum file or release notes text.
+        /// </summary>
+        public static string ExtractSha256FromText(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return "";
+            var labeled = Regex.Match(text, @"(?i)\bsha-?256\s*[:=]\s*([0-9a-f]{64})\b");
+            if (labeled.Success) return labeled.Groups[1].Value.ToLowerInvariant();
+            var bare = Regex.Match(text.Trim(), @"^([0-9a-fA-F]{64})(?:\s|$)");
+            return bare.Success ? bare.Groups[1].Value.ToLowerInvariant() : "";
+        }
+
+        /// <summary>
+        /// Computes the lowercase hex SHA-256 hash of a local file.
+        /// </summary>
+        public static string ComputeFileSha256(string filePath)
+        {
+            using (var sha = SHA256.Create())
+            using (var fs = File.OpenRead(filePath))
+            {
+                byte[] hash = sha.ComputeHash(fs);
+                var sb = new StringBuilder(hash.Length * 2);
+                for (int i = 0; i < hash.Length; i++)
+                    sb.Append(hash[i].ToString("x2"));
+                return sb.ToString();
+            }
+        }
+
+        /// <summary>
         /// Parses the JSON payload returned by GitHub's <c>/releases/latest</c> endpoint.
         /// </summary>
         public static ReleaseInfo ParseReleaseJson(string json)
@@ -147,16 +192,28 @@ namespace AirstrikeStudio
             };
             if (string.IsNullOrWhiteSpace(info.Name)) info.Name = tag;
             if (string.IsNullOrWhiteSpace(info.HtmlUrl)) info.HtmlUrl = ReleasesPageUrl;
+            info.ExpectedSha256 = ExtractSha256FromText(info.ReleaseNotes);
 
             if (root.TryGetValue("assets", out object assetsObj) && assetsObj is object[] assets)
             {
                 Dictionary<string, object> bestZip = null;
+                var checksumUrls = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
                 foreach (var item in assets)
                 {
                     if (!(item is Dictionary<string, object> asset)) continue;
                     string assetName = GetString(asset, "name");
                     string url = GetString(asset, "browser_download_url");
                     if (string.IsNullOrEmpty(assetName) || string.IsNullOrEmpty(url)) continue;
+                    if (!IsTrustedGitHubUrl(url)) continue;
+
+                    if (assetName.EndsWith(".sha256", StringComparison.OrdinalIgnoreCase)
+                        || assetName.EndsWith(".sha256.txt", StringComparison.OrdinalIgnoreCase))
+                    {
+                        checksumUrls[assetName] = url;
+                        continue;
+                    }
+
                     if (!assetName.EndsWith(".zip", StringComparison.OrdinalIgnoreCase)) continue;
 
                     if (bestZip == null)
@@ -181,6 +238,11 @@ namespace AirstrikeStudio
                     {
                         long.TryParse(sizeObj.ToString(), out long size);
                         info.AssetSizeBytes = size;
+                    }
+                    if (checksumUrls.TryGetValue(info.AssetName + ".sha256", out string exactShaUrl)
+                        || checksumUrls.TryGetValue(info.AssetName + ".sha256.txt", out exactShaUrl))
+                    {
+                        info.ChecksumUrl = exactShaUrl;
                     }
                 }
             }
@@ -278,6 +340,8 @@ namespace AirstrikeStudio
         {
             if (release == null || string.IsNullOrWhiteSpace(release.DownloadUrl))
                 throw new InvalidOperationException("This release does not contain a downloadable .zip package.");
+            if (!IsTrustedGitHubUrl(release.DownloadUrl))
+                throw new InvalidOperationException("Blocked untrusted download URL (must be HTTPS on github.com or *.githubusercontent.com).");
 
             string safeTag = SanitizeFileName(string.IsNullOrWhiteSpace(release.TagName) ? "latest" : release.TagName);
             string stagingRoot = Path.Combine(Path.GetTempPath(), "AirStrikeMapStudio_Update_" + safeTag + "_" + Guid.NewGuid().ToString("N").Substring(0, 6));
@@ -286,9 +350,25 @@ namespace AirstrikeStudio
 
             Directory.CreateDirectory(stagingRoot);
 
+            string expectedSha = release.ExpectedSha256 ?? "";
+
             using (var dlClient = new HttpClient { Timeout = TimeSpan.FromMinutes(10) })
             {
                 dlClient.DefaultRequestHeaders.UserAgent.ParseAdd("AirStrikeMapStudio/" + CurrentVersionString);
+
+                if (string.IsNullOrEmpty(expectedSha) && !string.IsNullOrWhiteSpace(release.ChecksumUrl) && IsTrustedGitHubUrl(release.ChecksumUrl))
+                {
+                    try
+                    {
+                        string shaText = await dlClient.GetStringAsync(release.ChecksumUrl).ConfigureAwait(false);
+                        expectedSha = ExtractSha256FromText(shaText);
+                    }
+                    catch (Exception ex)
+                    {
+                        AppLog.Warn(ex);
+                    }
+                }
+
                 using (var resp = await dlClient.GetAsync(release.DownloadUrl, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false))
                 {
                     resp.EnsureSuccessStatusCode();
@@ -311,6 +391,13 @@ namespace AirstrikeStudio
             }
 
             ct.ThrowIfCancellationRequested();
+
+            if (!string.IsNullOrEmpty(expectedSha))
+            {
+                string actualSha = await Task.Run(() => ComputeFileSha256(zipPath), ct).ConfigureAwait(false);
+                if (!string.Equals(actualSha, expectedSha, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException($"SHA-256 verification failed for {release.AssetName}. Expected {expectedSha}, got {actualSha}.");
+            }
 
             await Task.Run(() =>
             {
@@ -358,6 +445,8 @@ namespace AirstrikeStudio
             sb.AppendLine($"set \"DST={installDir.TrimEnd('\\')}\"");
             sb.AppendLine($"set \"STAGING={stagingRoot.TrimEnd('\\')}\"");
             sb.AppendLine($"set \"EXE={exeName}\"");
+            sb.AppendLine("set \"LOG=%STAGING%\\update.log\"");
+            sb.AppendLine("echo [%DATE% %TIME%] Starting update for PID %PID% > \"%LOG%\"");
             sb.AppendLine();
             sb.AppendLine("rem Wait up to 30 seconds for AirStrike Map Studio to exit cleanly");
             sb.AppendLine("set /a COUNT=0");
@@ -365,22 +454,40 @@ namespace AirstrikeStudio
             sb.AppendLine("tasklist /FI \"PID eq %PID%\" 2>NUL | find /I \"%PID%\" >NUL");
             sb.AppendLine("if \"%ERRORLEVEL%\"==\"0\" (");
             sb.AppendLine("    set /a COUNT+=1");
-            sb.AppendLine("    if %COUNT% GEQ 60 goto :apply");
+            sb.AppendLine("    if %COUNT% GEQ 60 (");
+            sb.AppendLine("        echo [%DATE% %TIME%] ERROR: Process %PID% did not exit within timeout. >> \"%LOG%\"");
+            sb.AppendLine("        goto :fail");
+            sb.AppendLine("    )");
             sb.AppendLine("    ping 127.0.0.1 -n 2 >NUL");
             sb.AppendLine("    goto :waitloop");
             sb.AppendLine(")");
             sb.AppendLine();
-            sb.AppendLine(":apply");
-            sb.AppendLine("rem Preserve user preferences and recovery folder by only overwriting packaged files");
-            sb.AppendLine("xcopy \"%SRC%\\*\" \"%DST%\\\" /E /Y /I /Q >NUL 2>&1");
+            sb.AppendLine("rem Back up existing executable for rollback safety");
+            sb.AppendLine("if exist \"%DST%\\%EXE%\" copy /Y \"%DST%\\%EXE%\" \"%DST%\\%EXE%.prev\" >> \"%LOG%\" 2>&1");
             sb.AppendLine();
-            sb.AppendLine("rem Relaunch updated AirStrike Map Studio");
+            sb.AppendLine("rem Copy updated files over install folder (preserving user preferences and recovery)");
+            sb.AppendLine("xcopy \"%SRC%\\*\" \"%DST%\\\" /E /Y /I /Q >> \"%LOG%\" 2>&1");
+            sb.AppendLine("if errorlevel 1 (");
+            sb.AppendLine("    echo [%DATE% %TIME%] ERROR: xcopy failed with code %ERRORLEVEL%. Rolling back executable. >> \"%LOG%\"");
+            sb.AppendLine("    if exist \"%DST%\\%EXE%.prev\" copy /Y \"%DST%\\%EXE%.prev\" \"%DST%\\%EXE%\" >> \"%LOG%\" 2>&1");
+            sb.AppendLine("    goto :fail");
+            sb.AppendLine(")");
+            sb.AppendLine();
+            sb.AppendLine("if exist \"%DST%\\%EXE%.prev\" del /F /Q \"%DST%\\%EXE%.prev\" >NUL 2>&1");
+            sb.AppendLine("echo [%DATE% %TIME%] Update applied successfully. Relaunching %EXE%. >> \"%LOG%\"");
             sb.AppendLine("start \"\" /D \"%DST%\" \"%DST%\\%EXE%\"");
             sb.AppendLine();
-            sb.AppendLine("rem Clean up temporary staging folder");
+            sb.AppendLine("rem Clean up temporary staging folder on success");
             sb.AppendLine("ping 127.0.0.1 -n 3 >NUL");
             sb.AppendLine("rmdir /S /Q \"%STAGING%\" >NUL 2>&1");
             sb.AppendLine("endlocal");
+            sb.AppendLine("exit /b 0");
+            sb.AppendLine();
+            sb.AppendLine(":fail");
+            sb.AppendLine("copy /Y \"%LOG%\" \"%DST%\\last_update_error.log\" >NUL 2>&1");
+            sb.AppendLine("start \"\" /D \"%DST%\" \"%DST%\\%EXE%\"");
+            sb.AppendLine("endlocal");
+            sb.AppendLine("exit /b 1");
             return sb.ToString();
         }
 

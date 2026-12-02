@@ -132,6 +132,9 @@ namespace AirstrikeStudio
         [DllImport("opengl32.dll")] private static extern void glDisable(uint cap);
 
         [DllImport("opengl32.dll")] private static extern void glNormal3f(float nx, float ny, float nz);
+        [DllImport("opengl32.dll")] private static extern void glLightfv(uint light, uint pname, float[] params_);
+        [DllImport("opengl32.dll")] private static extern void glLightModelfv(uint pname, float[] params_);
+        [DllImport("opengl32.dll")] private static extern void glColorMaterial(uint face, uint mode);
         [DllImport("opengl32.dll")] private static extern void glFogi(uint pname, int param);
         [DllImport("opengl32.dll")] private static extern void glFogf(uint pname, float param);
         [DllImport("opengl32.dll")] private static extern void glFogfv(uint pname, float[] params_);
@@ -174,6 +177,17 @@ namespace AirstrikeStudio
         private const uint GL_DEPTH_TEST = 0x0B71;
         private const uint GL_CULL_FACE = 0x0B44;
         private const uint GL_FOG = 0x0B60;
+        private const uint GL_LIGHTING = 0x0B50;
+        private const uint GL_LIGHT0 = 0x4000;
+        private const uint GL_COLOR_MATERIAL = 0x0B57;
+        private const uint GL_NORMALIZE = 0x0BA1;
+        private const uint GL_FRONT_AND_BACK = 0x0408;
+        private const uint GL_AMBIENT = 0x1200;
+        private const uint GL_DIFFUSE = 0x1201;
+        private const uint GL_SPECULAR = 0x1202;
+        private const uint GL_POSITION = 0x1203;
+        private const uint GL_AMBIENT_AND_DIFFUSE = 0x1602;
+        private const uint GL_LIGHT_MODEL_AMBIENT = 0x0B53;
         private const uint GL_ALPHA_TEST = 0x0BC0;
         private const uint GL_POLYGON_OFFSET_FILL = 0x8037;
 
@@ -284,6 +298,7 @@ namespace AirstrikeStudio
         private uint waterMotionList;       // glGenLists(1): the water wave matrix animation
         private readonly double[] projMatrixBuf = new double[16];
         private readonly double[] modelViewMatrixBuf = new double[16];
+        private readonly double[] clipMatrixBuf = new double[16];
         private ViewFrustum currentFrustum;
 
         /// <summary>When true, off-screen scenery chunks and context routes are skipped each frame.</summary>
@@ -429,6 +444,92 @@ namespace AirstrikeStudio
         private System.Windows.Media.Color sunColor = System.Windows.Media.Colors.White;
         private System.Windows.Media.Color ambient = System.Windows.Media.Color.FromRgb(110, 110, 110);
         private System.Windows.Media.Media3D.Vector3D sunVector = new System.Windows.Media.Media3D.Vector3D(-1, 1, -2);
+        private readonly float[] glLightZero = { 0f, 0f, 0f, 1f };
+        private readonly float[] glLightPos = new float[4];
+        private readonly float[] glLightDiffuse = new float[4];
+        private readonly float[] glLightAmbient = new float[4];
+        private double liveWaterZOffset = 0.0;
+
+        /// <summary>
+        /// Snapshot of the 3D viewport's fog, directional/ambient lighting, and water elevation
+        /// parameters used by the Live Lighting &amp; Atmosphere Tuner.
+        /// </summary>
+        public sealed class AtmosphereState
+        {
+            public bool FogEnabled;
+            public float FogR, FogG, FogB;
+            public float FogStart, FogEnd;
+            public float SunR, SunG, SunB;
+            public double SunX, SunY, SunZ;
+            public float AmbientR, AmbientG, AmbientB;
+            public bool Night;
+            public bool HasWater;
+            public double WaterZ;
+
+            public AtmosphereState Clone() => (AtmosphereState)MemberwiseClone();
+        }
+
+        public AtmosphereState CaptureAtmosphere()
+        {
+            return new AtmosphereState
+            {
+                FogEnabled = Fog,
+                FogR = fogColor[0],
+                FogG = fogColor[1],
+                FogB = fogColor[2],
+                FogStart = fogStart,
+                FogEnd = fogEnd,
+                SunR = sunColor.R / 255f,
+                SunG = sunColor.G / 255f,
+                SunB = sunColor.B / 255f,
+                SunX = sunVector.X,
+                SunY = sunVector.Y,
+                SunZ = sunVector.Z,
+                AmbientR = ambient.R / 255f,
+                AmbientG = ambient.G / 255f,
+                AmbientB = ambient.B / 255f,
+                Night = false,
+                HasWater = objectWaterZ.HasValue,
+                WaterZ = (objectWaterZ ?? -68.0) + liveWaterZOffset,
+            };
+        }
+
+        public void ApplyLiveAtmosphere(AtmosphereState state, bool rebuildLighting)
+        {
+            if (state == null) return;
+            Fog = state.FogEnabled;
+            fogColor[0] = Clamp01(state.FogR);
+            fogColor[1] = Clamp01(state.FogG);
+            fogColor[2] = Clamp01(state.FogB);
+            fogStart = Math.Max(0f, state.FogStart);
+            fogEnd = Math.Max(fogStart + 10f, state.FogEnd);
+
+            if (state.HasWater && objectWaterZ.HasValue)
+                liveWaterZOffset = state.WaterZ - objectWaterZ.Value;
+
+            if (rebuildLighting)
+            {
+                float nightScale = state.Night ? 0.55f : 1.0f;
+                sunColor = System.Windows.Media.Color.FromRgb(
+                    (byte)Math.Round(Clamp01(state.SunR * nightScale) * 255f),
+                    (byte)Math.Round(Clamp01(state.SunG * nightScale) * 255f),
+                    (byte)Math.Round(Clamp01(state.SunB * nightScale) * 255f));
+                ambient = System.Windows.Media.Color.FromRgb(
+                    (byte)Math.Round(Clamp01(state.AmbientR * (state.Night ? 0.65f : 1.0f)) * 255f),
+                    (byte)Math.Round(Clamp01(state.AmbientG * (state.Night ? 0.65f : 1.0f)) * 255f),
+                    (byte)Math.Round(Clamp01(state.AmbientB * (state.Night ? 0.75f : 1.0f)) * 255f));
+
+                var v = new System.Windows.Media.Media3D.Vector3D(state.SunX, state.SunY, state.SunZ);
+                if (v.LengthSquared < 1e-6)
+                    v = new System.Windows.Media.Media3D.Vector3D(-1, 1, -2);
+                v.Normalize();
+                sunVector = v;
+            }
+
+            Invalidate();
+        }
+
+        private static float Clamp01(float v) => v < 0f ? 0f : (v > 1f ? 1f : v);
 
         // ═════════════════════════════════════════════════════════════════
         // Constructor
@@ -589,7 +690,7 @@ namespace AirstrikeStudio
 
             glMatrixMode(GL_MODELVIEW);
             glPushMatrix();
-            glTranslatef(0, 0, (float)(WaterWaveAmplitude * Math.Sin(waterPhase)));
+            glTranslatef(0, 0, (float)(WaterWaveAmplitude * Math.Sin(waterPhase) + liveWaterZOffset));
 
             glEndList();
         }
@@ -1048,35 +1149,29 @@ namespace AirstrikeStudio
             bool isWater)
         {
             var normals = ComputeVertexNormals(mesh);
+            bool applySubmerged = !isWater
+                && !sceneryIds.ContainsKey(model)
+                && mesh.Positions.Count > 4
+                && objectWaterZ.HasValue;
+            float alpha = (float)(brush != null ? brush.Opacity : 1.0);
 
-            var sun = sunVector;
-            sun.Normalize();
-
-            glBegin(GL_TRIANGLES);
             // Disable culling so we see the back of triangles if the WPF mesh flipped them.
             glDisable(GL_CULL_FACE);
+            glBegin(GL_TRIANGLES);
             foreach (int i in mesh.TriangleIndices)
             {
                 var n = normals[i];
                 if (n.Length > 0) n.Normalize();
-                double diffuse = Math.Max(0, System.Windows.Media.Media3D.Vector3D.DotProduct(n, sun));
+                glNormal3f((float)n.X, (float)n.Y, (float)n.Z);
 
-                double depthLight = 1.0;
-                if (!isWater
-                    && !sceneryIds.ContainsKey(model)
-                    && mesh.Positions.Count > 4
-                    && objectWaterZ.HasValue)
-                {
-                    depthLight = SubmergedLight(
+                float depthLight = applySubmerged
+                    ? (float)SubmergedLight(
                         mesh.Positions[i].Z,
                         terrainProvider.HeightMinimumSetting,
-                        objectWaterZ.Value);
-                }
+                        objectWaterZ.Value)
+                    : 1.0f;
 
-                float r = (float)Math.Min(1, (ambient.R / 255.0 + sunColor.R / 255.0 * diffuse) * depthLight);
-                float g = (float)Math.Min(1, (ambient.G / 255.0 + sunColor.G / 255.0 * diffuse) * depthLight);
-                float b = (float)Math.Min(1, (ambient.B / 255.0 + sunColor.B / 255.0 * diffuse) * depthLight);
-                glColor4f(r, g, b, (float)(brush != null ? brush.Opacity : 1.0));
+                glColor4f(depthLight, depthLight, depthLight, alpha);
 
                 var uv = mesh.TextureCoordinates[i];
                 glTexCoord2d(uv.X, uv.Y);
@@ -1131,7 +1226,10 @@ namespace AirstrikeStudio
             int w = Math.Max(1, ClientSize.Width);
             int h = Math.Max(1, ClientSize.Height);
 
-            glClearColor(0.07f, 0.09f, 0.12f, 1.0f);
+            if (Fog)
+                glClearColor(fogColor[0], fogColor[1], fogColor[2], 1.0f);
+            else
+                glClearColor(0.07f, 0.09f, 0.12f, 1.0f);
             glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
             var vp = ViewportRect(w, h);
@@ -1173,7 +1271,7 @@ namespace AirstrikeStudio
 
             glGetDoublev(GL_PROJECTION_MATRIX, projMatrixBuf);
             glGetDoublev(GL_MODELVIEW_MATRIX, modelViewMatrixBuf);
-            currentFrustum = ViewFrustum.FromMatrices(projMatrixBuf, modelViewMatrixBuf);
+            currentFrustum = ViewFrustum.FromMatrices(projMatrixBuf, modelViewMatrixBuf, clipMatrixBuf);
 
             // ── State: depth, fog, blending ─────────────────────────────
             glEnable(GL_DEPTH_TEST);
@@ -1198,6 +1296,33 @@ namespace AirstrikeStudio
             // Safe rendering pass: prevents material parsing exceptions from crashing OnPaint
             try
             {
+                // Hardware GPU Lambert directional lighting (instant 60+ FPS updates without display-list rebuilds)
+                var sun = sunVector;
+                if (sun.LengthSquared > 1e-6) sun.Normalize();
+                glLightPos[0] = (float)sun.X;
+                glLightPos[1] = (float)sun.Y;
+                glLightPos[2] = (float)sun.Z;
+                glLightPos[3] = 0f;
+                glLightDiffuse[0] = sunColor.R / 255f;
+                glLightDiffuse[1] = sunColor.G / 255f;
+                glLightDiffuse[2] = sunColor.B / 255f;
+                glLightDiffuse[3] = 1f;
+                glLightAmbient[0] = ambient.R / 255f;
+                glLightAmbient[1] = ambient.G / 255f;
+                glLightAmbient[2] = ambient.B / 255f;
+                glLightAmbient[3] = 1f;
+
+                glEnable(GL_LIGHTING);
+                glEnable(GL_LIGHT0);
+                glEnable(GL_COLOR_MATERIAL);
+                glEnable(GL_NORMALIZE);
+                glColorMaterial(GL_FRONT_AND_BACK, GL_AMBIENT_AND_DIFFUSE);
+                glLightModelfv(GL_LIGHT_MODEL_AMBIENT, glLightZero);
+                glLightfv(GL_LIGHT0, GL_POSITION, glLightPos);
+                glLightfv(GL_LIGHT0, GL_DIFFUSE, glLightDiffuse);
+                glLightfv(GL_LIGHT0, GL_AMBIENT, glLightAmbient);
+                glLightfv(GL_LIGHT0, GL_SPECULAR, glLightZero);
+
                 UpdateWaterMotion();
                 if (displayList != 0)        glCallList(displayList);
                 DrawSceneryChunks();
@@ -1205,6 +1330,11 @@ namespace AirstrikeStudio
                 DrawDraggedObject();          // GlDrag.cs
                 DrawDraggedGizmoObject();     // GlGizmo.cs
                 DrawPendingPlacement();       // GlLibrary.cs
+
+                glDisable(GL_LIGHTING);
+                glDisable(GL_LIGHT0);
+                glDisable(GL_COLOR_MATERIAL);
+                glDisable(GL_NORMALIZE);
 
                 glDisable(GL_ALPHA_TEST);
                 DrawSnapGrid();

@@ -259,6 +259,102 @@ namespace AirstrikeStudio
             Reload();
             return backup;
         }
+
+        /// <summary>
+        /// Creates a clean, valid default AirStrike 3D mission block for <c>maps\levels.txt</c>.
+        /// </summary>
+        public static string CreateDefaultBlock(string name, string id, string mapRelPath, string musicRelPath = @"music\track01.mo3", string texturesRelPath = @"textures\desert")
+        {
+            string nl = "\r\n";
+            var sb = new StringBuilder();
+            sb.Append("{").Append(nl);
+            sb.Append("\tname\t\t\"").Append(name ?? "Custom Mission").Append("\"").Append(nl);
+            sb.Append(nl);
+            sb.Append("\tid\t\t\"").Append(id ?? "custom1").Append("\"").Append(nl);
+            sb.Append(nl);
+            sb.Append("\tmap\t\t\"").Append(mapRelPath ?? @"maps\level1.hsc").Append("\"").Append(nl);
+            sb.Append("\tmusic\t\t\"").Append(musicRelPath ?? @"music\track01.mo3").Append("\"").Append(nl);
+            sb.Append("\ttextures\t\"").Append(texturesRelPath ?? @"textures\desert").Append("\"").Append(nl);
+            sb.Append(nl);
+            sb.Append("\thmin\t\t-120").Append(nl);
+            sb.Append("\thmax\t\t130").Append(nl);
+            sb.Append(nl);
+            sb.Append("\tfog \t\t0.4 0.4 0.3   650 900").Append(nl);
+            sb.Append(nl);
+            sb.Append("\tsun\t\t0.9 0.9 0.9   -1.0 -0.5 1.0  0.3 0.3 0.1").Append(nl);
+            sb.Append(nl);
+            sb.Append("\twater\t \t\"gfx\\water\\water_lake1.tga\" -68 0.4").Append(nl);
+            sb.Append("}");
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// Serializes an ordered list of mission blocks into a complete <c>levels.txt</c> string,
+        /// preserving any leading header comments before the first mission block.
+        /// </summary>
+        public static string BuildCampaignText(string originalText, IList<string> blocks)
+        {
+            if (blocks == null || blocks.Count == 0)
+                throw new InvalidOperationException("Campaign must contain at least one mission.");
+
+            string nl = (originalText != null && originalText.Contains("\r\n")) ? "\r\n" : "\n";
+            string header = "";
+            if (!string.IsNullOrEmpty(originalText))
+            {
+                var parsed = Parse(originalText);
+                if (parsed.Count > 0 && parsed[0].Start > 0)
+                    header = originalText.Substring(0, parsed[0].Start);
+            }
+
+            var sb = new StringBuilder();
+            if (!string.IsNullOrEmpty(header))
+                sb.Append(header);
+
+            for (int i = 0; i < blocks.Count; i++)
+            {
+                if (i > 0) sb.Append(nl).Append(nl);
+                sb.Append(blocks[i].Trim());
+            }
+            sb.Append(nl);
+            return sb.ToString();
+        }
+
+        /// <summary>
+        /// Saves a modified/reordered list of mission blocks back to <c>levels.txt</c>
+        /// atomically with a timestamped <c>.bak-</c> backup.
+        /// </summary>
+        public string SaveCampaign(IList<string> blocks)
+        {
+            string updated = BuildCampaignText(Text, blocks);
+            if (updated == Text) return null;
+
+            // Validate every block parses cleanly before touching disk.
+            var check = Parse(updated);
+            if (check.Count != blocks.Count)
+                throw new InvalidDataException("Campaign validation failed: block count mismatch.");
+
+            byte[] current = File.ReadAllBytes(PathName);
+            if (!current.SequenceEqual(Original))
+                throw new IOException("levels.txt changed on disk. Reopen Campaign Manager to reload it.");
+
+            byte[] body = encoding.GetBytes(updated);
+            byte[] bytes = bom ? new byte[] { 239, 187, 191 }.Concat(body).ToArray() : body;
+
+            string temp = PathName + ".tmp-" + Guid.NewGuid().ToString("N");
+            string backup = PathName + ".bak-" + DateTime.Now.ToString("yyyyMMdd-HHmmss");
+            try
+            {
+                File.WriteAllBytes(temp, bytes);
+                File.Replace(temp, PathName, backup);
+            }
+            finally
+            {
+                if (File.Exists(temp)) File.Delete(temp);
+            }
+
+            Reload();
+            return backup;
+        }
     }
 
     /// <summary>
@@ -754,6 +850,7 @@ namespace AirstrikeStudio
                 throw new InvalidDataException("No mission blocks found.");
 
             missions.SelectedIndex = chosen;
+            EditorTheme.ApplyToDialog(this);
         }
 
         private void AddAction(FlowLayoutPanel panel, string label, Action action)

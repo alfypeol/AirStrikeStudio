@@ -721,8 +721,9 @@ namespace AirstrikeStudio
             var import = new Button { Text = "Import waypoints CSV…", AutoSize = true, Enabled = false };
             var exportHm = new Button { Text = "Export heightmap PNG…", AutoSize = true };
             var importHm = new Button { Text = "Import heightmap PNG…", AutoSize = true };
+            var campaign = new Button { Text = "Campaign (levels.txt)…", AutoSize = true };
 
-            flow.Controls.AddRange(new Control[] { folder, report, export, import, exportHm, importHm });
+            flow.Controls.AddRange(new Control[] { folder, campaign, report, export, import, exportHm, importHm });
             flow.Controls.Add(new Label { Text = "Data: " + root, AutoSize = true });
 
             Action update = () =>
@@ -740,6 +741,7 @@ namespace AirstrikeStudio
             import.Click += (s, e) => TriggerImportRouteCsv();
             exportHm.Click += (s, e) => ExportHeightmapDialog();
             importHm.Click += (s, e) => ImportHeightmapDialog();
+            campaign.Click += (s, e) => OpenCampaignManager();
 
             folder.Click += (s, e) =>
             {

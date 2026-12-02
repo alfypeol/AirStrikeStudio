@@ -107,7 +107,7 @@ namespace AirstrikeStudio
                         di = di.Parent;
                     }
                 }
-                catch { }
+                catch (Exception ex) { AppLog.Warn(ex); }
             }
 
             // Fallback: check local working directory or exe directory
@@ -560,7 +560,7 @@ routine r10 {
                 var parsedBack = ScrFile.Parse(compiledScrBytes);
                 Assert(parsedBack.Slots == 20 && parsedBack.Defs.Count == 3 && parsedBack.Funcs.Count == 2, "Binary round-trip preserved");
 
-                string bot1Candidate = @"E:\Visual Studio Project\AirStrikeStudio\AirstrikeMapStudio\AirstrikeMapStudio\ScriptStudio\samples\bot1.c";
+                string bot1Candidate = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "ScriptStudio", "samples", "bot1.c");
                 if (File.Exists(bot1Candidate))
                 {
                     string bot1Src = File.ReadAllText(bot1Candidate);
@@ -768,9 +768,9 @@ routine r10 {
             }
 
             if (string.IsNullOrEmpty(outputDir))
-                outputDir = @"E:\Visual Studio Project\AirStrikeStudio\docs\images";
+                outputDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "docs", "images");
             if (!Directory.Exists(outputDir)) Directory.CreateDirectory(outputDir);
-            string artifactDir = @"C:\Users\ACER\.gemini\antigravity\brain\2092b450-6aa0-48a9-85b4-5f491ffb0f70";
+            string artifactDir = Environment.GetEnvironmentVariable("AS3D_SCREENSHOT_MIRROR_DIR") ?? "";
 
             Action<string, string> saveCopy = (file, name) =>
             {

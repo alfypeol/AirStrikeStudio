@@ -42,13 +42,13 @@ namespace AirstrikeStudio
         /// <paramref name="modelView"/> (<c>clip = proj * modelView</c>) and
         /// extracts the 6 normalized frustum planes.
         /// </summary>
-        public static ViewFrustum FromMatrices(double[] proj, double[] modelView)
+        public static ViewFrustum FromMatrices(double[] proj, double[] modelView, double[] clipBuffer = null)
         {
             if (proj == null || proj.Length < 16 || modelView == null || modelView.Length < 16)
                 return default;
 
             // Column-major 4x4 multiply: C[col*4 + row] = sum_k P[k*4 + row] * M[col*4 + k]
-            double[] clip = new double[16];
+            double[] clip = (clipBuffer != null && clipBuffer.Length >= 16) ? clipBuffer : new double[16];
             for (int col = 0; col < 4; col++)
             {
                 int colOff = col * 4;

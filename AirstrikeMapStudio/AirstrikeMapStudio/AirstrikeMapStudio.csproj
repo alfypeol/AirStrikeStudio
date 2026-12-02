@@ -94,6 +94,12 @@
     <Compile Include="EncounterStatsDialog.cs">
       <SubType>Form</SubType>
     </Compile>
+    <Compile Include="CampaignManagerDialog.cs">
+      <SubType>Form</SubType>
+    </Compile>
+    <Compile Include="LightingPreviewDialog.cs">
+      <SubType>Form</SubType>
+    </Compile>
     <Compile Include="UpdateDialog.cs">
       <SubType>Form</SubType>
     </Compile>

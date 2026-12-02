@@ -80,7 +80,7 @@ namespace AirstrikeStudio
             new ShortcutEntry { Category = "Script Studio IDE", Keys = "Ctrl+ / Ctrl- / Ctrl+0", Action = "Zoom editor font in / out / reset" },
         };
 
-        public const string Guide = @"AIRSTRIKE MAP STUDIO v1.4.0 — 3D WORKSPACE GUIDE
+        public const string Guide = @"AIRSTRIKE MAP STUDIO v1.5.0 — 3D WORKSPACE GUIDE
 
 GETTING STARTED
 • Open a .hsc map or create a new map with an environment preset (File -> New / Open).
@@ -150,7 +150,7 @@ SCRIPT STUDIO IDE (Ctrl+Shift+E / Ctrl+Alt+S)
 
             using (var form = new Form
             {
-                Text = "AirStrike Map Studio v1.3.0 — Help & Keyboard Shortcuts",
+                Text = "AirStrike Map Studio v1.5.0 — Help & Keyboard Shortcuts",
                 Width = 860,
                 Height = 680,
                 MinimumSize = new Size(640, 460),
@@ -176,7 +176,7 @@ SCRIPT STUDIO IDE (Ctrl+Shift+E / Ctrl+Alt+S)
                 });
                 header.Controls.Add(new Label
                 {
-                    Text = "v1.3.0  •  Searchable hotkeys, 3D workspace guide, terrain/route workflows, and Script Studio IDE reference",
+                    Text = "v1.5.0  •  Searchable hotkeys, 3D workspace guide, terrain/route workflows, and Script Studio IDE reference",
                     Font = EditorTheme.Font("Segoe UI", 8.5f),
                     ForeColor = Color.FromArgb(170, 195, 230),
                     AutoSize = true,
@@ -373,7 +373,7 @@ SCRIPT STUDIO IDE (Ctrl+Shift+E / Ctrl+Alt+S)
                 };
                 var appVersion = new Label
                 {
-                    Text = "Version 1.4.0 — Dual-Engine Edition (x86)",
+                    Text = "Version 1.5.0 — Dual-Engine Edition (x86)",
                     Font = EditorTheme.Font("Segoe UI", 9.5f, FontStyle.Regular),
                     ForeColor = Color.FromArgb(170, 195, 230),
                     AutoSize = true,

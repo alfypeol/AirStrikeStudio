@@ -790,7 +790,7 @@ namespace AirstrikeStudio
             string dir = Path.Combine(dataFolder, "cutscenes");
             if (!string.IsNullOrEmpty(dataFolder) && !Directory.Exists(dir))
             {
-                try { Directory.CreateDirectory(dir); } catch { }
+                try { Directory.CreateDirectory(dir); } catch (Exception logEx) { AppLog.Warn(logEx); }
             }
             return Directory.Exists(dir) ? dir : dataFolder;
         }
@@ -1013,7 +1013,7 @@ namespace AirstrikeStudio
             isPlaying = false;
             playTimer?.Stop();
             previewQuakeClock = 0f;
-            try { previewSound?.Stop(); } catch { }
+            try { previewSound?.Stop(); } catch (Exception logEx) { AppLog.Warn(logEx); }
             if (playPauseBtn != null) playPauseBtn.Text = "▶ Play Preview";
             if (viewport != null)
             {
@@ -1083,7 +1083,7 @@ namespace AirstrikeStudio
                 previewSound = new System.Media.SoundPlayer(full);
                 previewSound.Play();
             }
-            catch { }
+            catch (Exception logEx) { AppLog.Warn(logEx); }
         }
 
         private void ApplyScrubPreview(float t)
@@ -1232,7 +1232,7 @@ namespace AirstrikeStudio
         {
             playTimer?.Stop();
             playTimer?.Dispose();
-            try { previewSound?.Stop(); previewSound?.Dispose(); } catch { }
+            try { previewSound?.Stop(); previewSound?.Dispose(); } catch (Exception logEx) { AppLog.Warn(logEx); }
             viewport?.Dispose();
             base.OnFormClosed(e);
         }

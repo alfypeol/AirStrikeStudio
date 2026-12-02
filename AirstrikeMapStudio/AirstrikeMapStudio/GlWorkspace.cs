@@ -13,6 +13,7 @@ namespace AirstrikeStudio
         private ToolStripMenuItem menuToggleInspector;
         private ToolStripMenuItem menuCorridorScroll;
         private ToolStripMenuItem menuUpdateBadge;
+        private LightingPreviewDialog lightingTunerWindow;
         private ReleaseInfo cachedAvailableUpdate;
         private bool startupUpdateCheckScheduled;
         private Timer corridorScrollTimer;
@@ -70,6 +71,47 @@ namespace AirstrikeStudio
                 corridorScrollTimer.Start();
                 if (menuCorridorScroll != null) menuCorridorScroll.Checked = true;
                 ShowToast("▶ Corridor Scroll Preview running (42 u/s — press F8 to pause).");
+            }
+        }
+
+        private void OpenLightingTuner()
+        {
+            if (Preview == null) return;
+            if (lightingTunerWindow != null && !lightingTunerWindow.IsDisposed)
+            {
+                lightingTunerWindow.BringToFront();
+                lightingTunerWindow.Activate();
+                return;
+            }
+            string dataRoot = inspectorAssets?.Root ?? "";
+            lightingTunerWindow = new LightingPreviewDialog(Preview, dataRoot, currentDocumentPath, msg => ShowToast(msg));
+            lightingTunerWindow.Location = new Point(
+                Math.Max(20, Right - lightingTunerWindow.Width - 36),
+                Math.Max(40, Top + 96));
+            lightingTunerWindow.FormClosed += (s, e) => lightingTunerWindow = null;
+            lightingTunerWindow.Show(this);
+        }
+
+        private void OpenCampaignManager()
+        {
+            string dataRoot = inspectorAssets?.Root ?? "";
+            if (string.IsNullOrWhiteSpace(dataRoot) || !File.Exists(Path.Combine(dataRoot, "maps", "levels.txt")))
+            {
+                MessageBox.Show(this, "Could not find data\\maps\\levels.txt in the active game data folder.", "Campaign Manager", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            try
+            {
+                using (var dlg = new CampaignManagerDialog(dataRoot, currentDocumentPath, path => OpenDocumentByPath(path)))
+                {
+                    dlg.ShowDialog(this);
+                    if (dlg.SavedCampaign)
+                        ShowToast("✔ Campaign saved to maps\\levels.txt.");
+                }
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show(this, "Could not open Campaign Manager:\n\n" + ex.Message, "Campaign Manager", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
 
@@ -330,6 +372,10 @@ namespace AirstrikeStudio
                 (view ? viewFlow : editFlow).Controls.Add(c);
             }
             oldBar.Dispose();
+
+            var lightingButton = new Button { Text = "☀ Lighting && Fog…", AutoSize = true };
+            lightingButton.Click += (s, e) => OpenLightingTuner();
+            viewFlow.Controls.Add(lightingButton);
 
             var helpButton = new Button { Text = "Help (F1)", AutoSize = true };
             helpButton.Click += (s, e) => EditorHelp.Show(this);
@@ -773,7 +819,11 @@ namespace AirstrikeStudio
                     cb.BackColor = bgInput;
                     cb.ForeColor = fgPrimary;
                 }
-                else if (ctrl is TextBox || ctrl is ListBox || ctrl is ListView || ctrl is NumericUpDown)
+                else if (ctrl is ListView lv)
+                {
+                    EditorTheme.ApplyDarkListView(lv, dark);
+                }
+                else if (ctrl is TextBox || ctrl is ListBox || ctrl is NumericUpDown)
                 {
                     ctrl.BackColor = bgInput;
                     ctrl.ForeColor = fgPrimary;
@@ -840,6 +890,7 @@ namespace AirstrikeStudio
 
             menuMap = new ToolStripMenuItem("&Map");
             menuMissionSettings = new ToolStripMenuItem("&Mission Settings…", null, (s, e) => { }, Keys.F4);
+            var itemCampaignMgr = new ToolStripMenuItem("&Campaign && Levels Manager (levels.txt)…", null, (s, e) => OpenCampaignManager());
             menuResizeMap = new ToolStripMenuItem("&Resize Map…");
             var itemEncounterStats = new ToolStripMenuItem("&Encounter && Pacing Stats…", null, (s, e) => OpenEncounterStats());
             var itemCopyRegion = new ToolStripMenuItem("Copy Terrain && Tile &Region at Camera…", null, (s, e) => PromptCopyTerrainRegion());
@@ -858,7 +909,7 @@ namespace AirstrikeStudio
             };
             menuMap.DropDownItems.AddRange(new ToolStripItem[]
             {
-                menuMissionSettings, menuResizeMap, new ToolStripSeparator(),
+                menuMissionSettings, itemCampaignMgr, menuResizeMap, new ToolStripSeparator(),
                 itemCopyRegion, itemPasteRegion, itemPasteHeights, itemPasteTiles, new ToolStripSeparator(),
                 itemEncounterStats, menuMapChecks
             });
@@ -910,6 +961,16 @@ namespace AirstrikeStudio
                 Margin = new Padding(4, 0, 8, 0),
             };
 
+            var menuQuickLighting = new ToolStripMenuItem("☀ Lighting")
+            {
+                Alignment = ToolStripItemAlignment.Right,
+                Font = EditorTheme.UiBold,
+                ForeColor = Color.FromArgb(30, 41, 59),
+                Margin = new Padding(4, 0, 4, 0),
+                ToolTipText = "Open Live Lighting & Atmosphere Tuner",
+            };
+            menuQuickLighting.Click += (s, e) => OpenLightingTuner();
+
             menuQuickSave = new ToolStripMenuItem("💾 Save (Ctrl+S)")
             {
                 Alignment = ToolStripItemAlignment.Right,
@@ -921,7 +982,7 @@ namespace AirstrikeStudio
 
             mainMenuBar.Items.AddRange(new ToolStripItem[]
             {
-                menuFile, menuEdit, menuMap, menuTools, menuView, menuHelp, menuQuickTest, menuQuickSave, menuUpdateBadge
+                menuFile, menuEdit, menuMap, menuTools, menuView, menuHelp, menuQuickTest, menuQuickSave, menuQuickLighting, menuUpdateBadge
             });
             MainMenuStrip = mainMenuBar;
         }
@@ -1101,7 +1162,7 @@ namespace AirstrikeStudio
         private string DefaultPrefabsDirectory()
         {
             string dir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "prefabs");
-            try { Directory.CreateDirectory(dir); } catch { }
+            try { Directory.CreateDirectory(dir); } catch (Exception logEx) { AppLog.Warn(logEx); }
             return dir;
         }
 
@@ -1234,10 +1295,12 @@ namespace AirstrikeStudio
                 menuCorridorScroll.Checked = CorridorScrollActive;
             };
 
+            var itemLightingTuner = new ToolStripMenuItem("Live &Lighting && Atmosphere Tuner…", null, (s, e) => OpenLightingTuner());
+
             menuView.DropDownItems.AddRange(new ToolStripItem[]
             {
                 itemFit, itemFitAll, new ToolStripSeparator(),
-                itemTopDown, itemResetCam, itemCamPresets, menuCorridorScroll, new ToolStripSeparator(),
+                itemTopDown, itemResetCam, itemCamPresets, menuCorridorScroll, itemLightingTuner, new ToolStripSeparator(),
                 itemToggleGrid, itemToggleRoute, itemToggleGizmo, itemToggleCorridor, menuToggleInspector, itemToggleDark, new ToolStripSeparator(),
                 new ToolStripMenuItem("Mode: Objects && Selection", null, (s, e) => SelectTabByTitle("Objects & selection")),
                 new ToolStripMenuItem("Mode: Routes && Waypoints", null, (s, e) => SelectTabByTitle("Routes")),
@@ -1629,7 +1692,7 @@ namespace AirstrikeStudio
                                 palettePreview.Image = img;
                         }));
                     }
-                    catch { }
+                    catch (Exception logEx) { AppLog.Warn(logEx); }
                 });
             }
 
