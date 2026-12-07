@@ -99,7 +99,25 @@ namespace AirstrikeStudio
         /// </summary>
         public static string Resolve(string dataFolder, string name, string supplied)
         {
-            var matches = Load(dataFolder)
+            var all = Load(dataFolder);
+
+            // 1. Prefer exact full-path match (distinguishes maps/sub/level.hsc from maps/level.hsc).
+            if (!string.IsNullOrWhiteSpace(name))
+            {
+                try
+                {
+                    string candidate = Path.IsPathRooted(name)
+                        ? Path.GetFullPath(name)
+                        : Path.GetFullPath(Path.Combine(dataFolder, name));
+                    var exact = all.FirstOrDefault(p =>
+                        string.Equals(p.MapPath, candidate, StringComparison.OrdinalIgnoreCase));
+                    if (exact != null) return exact.Block;
+                }
+                catch { }
+            }
+
+            // 2. Fallback to filename match.
+            var matches = all
                 .Where(p => string.Equals(Path.GetFileName(p.MapPath),
                                           Path.GetFileName(name),
                                           StringComparison.OrdinalIgnoreCase))

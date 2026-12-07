@@ -62,8 +62,8 @@ namespace AirstrikeStudio
         private static readonly Regex CTokenRegex = new Regex(
             @"(?<comment>//[^\r\n]*)" +
             @"|(?<string>""(?:\\.|[^""\\\r\n])*"")" +
-            @"|(?<control>\b(?:if|else|while|return|latent)\b)" +
-            @"|(?<keyword>\b(?:routine|entry|slots|globals|functions|var|float|vec|cash|data|init|main|damaged|touched|callback)\b)" +
+            @"|(?<control>\b(?:if|else|while|for|switch|case|default|break|continue|return|latent)\b)" +
+            @"|(?<keyword>\b(?:routine|entry|slots|globals|functions|const|var|float|vec|cash|data|init|main|damaged|touched|callback)\b)" +
             @"|(?<label>\br[0-9]+\b)" +
             @"|(?<var>\b(?:self|player|camera|frametime|g_map_pos|p_action|p_weapon|p_lives|p_speedfactor|cb_msg|cb_parm1|v[0-9]+)\b)" +
             @"|(?<number>\b(?:0x[0-9a-fA-F]+|-?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)\b)" +

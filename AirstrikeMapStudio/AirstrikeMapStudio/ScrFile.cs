@@ -884,7 +884,9 @@ namespace AirstrikeStudio
             public string Kind;
             public string Op;
             public Expr Lhs, Rhs;
+            public Stmt InitStmt, StepStmt;
             public List<Stmt> ThenBody, ElseBody;
+            public List<Tuple<List<Expr>, List<Stmt>>> SwitchCases;
         }
 
         private sealed class DecState

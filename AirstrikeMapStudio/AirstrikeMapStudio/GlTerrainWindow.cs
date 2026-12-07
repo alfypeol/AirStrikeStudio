@@ -295,7 +295,7 @@ namespace AirstrikeStudio
         private uint displayList;           // glGenLists(1): terrain + tile overlays
         private readonly List<SceneryChunk> sceneryChunks = new List<SceneryChunk>();
         private uint waterDisplayList;      // glGenLists(1): water surface
-        private uint waterMotionList;       // glGenLists(1): the water wave matrix animation
+        private long lastInteractionTickMs = Environment.TickCount;
         private readonly double[] projMatrixBuf = new double[16];
         private readonly double[] modelViewMatrixBuf = new double[16];
         private readonly double[] clipMatrixBuf = new double[16];
@@ -506,6 +506,7 @@ namespace AirstrikeStudio
 
             if (state.HasWater && objectWaterZ.HasValue)
                 liveWaterZOffset = state.WaterZ - objectWaterZ.Value;
+            lastInteractionTickMs = Environment.TickCount;
 
             if (rebuildLighting)
             {
@@ -642,6 +643,12 @@ namespace AirstrikeStudio
         /// </summary>
         private void SetupWaterAnimation()
         {
+            MouseMove += (s, e) => lastInteractionTickMs = Environment.TickCount;
+            MouseDown += (s, e) => lastInteractionTickMs = Environment.TickCount;
+            MouseWheel += (s, e) => lastInteractionTickMs = Environment.TickCount;
+            KeyDown += (s, e) => lastInteractionTickMs = Environment.TickCount;
+            Resize += (s, e) => lastInteractionTickMs = Environment.TickCount;
+
             waterAnimationTimer = new Timer { Interval = 33 };
             waterAnimationTimer.Tick += (s, e) =>
             {
@@ -660,27 +667,24 @@ namespace AirstrikeStudio
                     routeAnimTime += elapsed > 0 ? elapsed : 0.033;
                     needRepaint = true;
                 }
-                if (animateWater && !dragging && !PlacementPending && !TerrainMode && !TileMode)
+                bool recentlyActive = unchecked(now - lastInteractionTickMs) < 5000;
+                if (animateWater && recentlyActive && !dragging && !PlacementPending && !TerrainMode && !TileMode)
                 {
                     waterPhase = (waterPhase + elapsed * WaterWaveFrequency) % (Math.PI * 4);
                     needRepaint = true;
                 }
                 if (needRepaint) Invalidate();
             };
+            waterLastTickMs = Environment.TickCount;
+            lastInteractionTickMs = Environment.TickCount;
             waterAnimationTimer.Start();
             Disposed += (s, e) => { waterAnimationTimer.Stop(); waterAnimationTimer.Dispose(); };
         }
 
-        /// <summary>
-        /// Rebuilds the display list that pushes/pops the water matrix. Called
-        /// once per frame from <see cref="Render"/>, so the wave is stateless
-        /// from the scene graph's point of view.
-        /// </summary>
-        private void UpdateWaterMotion()
+        private void PushWaterMotionMatrices()
         {
-            glNewList(waterMotionList, GL_COMPILE);
-
-            // Two-stage transform so waves ripple both horizontally and vertically.
+            // Two-stage transform so waves ripple both horizontally and vertically
+            // directly in the render pass without recompiling a display list each frame.
             glMatrixMode(GL_TEXTURE);
             glPushMatrix();
             glTranslatef(
@@ -691,8 +695,14 @@ namespace AirstrikeStudio
             glMatrixMode(GL_MODELVIEW);
             glPushMatrix();
             glTranslatef(0, 0, (float)(WaterWaveAmplitude * Math.Sin(waterPhase) + liveWaterZOffset));
+        }
 
-            glEndList();
+        private void PopWaterMotionMatrices()
+        {
+            glPopMatrix();
+            glMatrixMode(GL_TEXTURE);
+            glPopMatrix();
+            glMatrixMode(GL_MODELVIEW);
         }
 
         // ═════════════════════════════════════════════════════════════════
@@ -734,11 +744,6 @@ namespace AirstrikeStudio
                 pendingDisplayList = 0;
                 pendingListName = null;
 
-                waterMotionList = glGenLists(1);
-                if (waterMotionList == 0)
-                    throw new Exception("Water animation list unavailable");
-
-                UpdateWaterMotion();
                 Renderer = Marshal.PtrToStringAnsi(glGetString(GL_RENDERER)) ?? "Unknown";
                 BuildScene();
             }
@@ -871,8 +876,6 @@ namespace AirstrikeStudio
             glEnable(GL_BLEND);
             glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
-            if (isWater) glCallList(waterMotionList);
-
             if (isWater)
                 mesh = TessellateWaterMesh(mesh);
 
@@ -892,15 +895,6 @@ namespace AirstrikeStudio
             }
 
             EmitMeshWithLighting(model, mesh, brush, isWater);
-
-            if (isWater)
-            {
-                // Unwind the water matrices pushed by UpdateWaterMotion.
-                glPopMatrix();
-                glMatrixMode(GL_TEXTURE);
-                glPopMatrix();
-                glMatrixMode(GL_MODELVIEW);
-            }
         }
 
         private void BuildTerrainAndWaterLists()
@@ -1323,10 +1317,14 @@ namespace AirstrikeStudio
                 glLightfv(GL_LIGHT0, GL_AMBIENT, glLightAmbient);
                 glLightfv(GL_LIGHT0, GL_SPECULAR, glLightZero);
 
-                UpdateWaterMotion();
                 if (displayList != 0)        glCallList(displayList);
                 DrawSceneryChunks();
-                if (waterDisplayList != 0)   glCallList(waterDisplayList);
+                if (waterDisplayList != 0)
+                {
+                    PushWaterMotionMatrices();
+                    glCallList(waterDisplayList);
+                    PopWaterMotionMatrices();
+                }
                 DrawDraggedObject();          // GlDrag.cs
                 DrawDraggedGizmoObject();     // GlGizmo.cs
                 DrawPendingPlacement();       // GlLibrary.cs
@@ -2119,7 +2117,11 @@ namespace AirstrikeStudio
                     && !AssetFolderChanged
                     && !MissionSettingsChanged
                     && !MapResized)
-                    Application.Exit();
+                {
+                    var ctx = System.Threading.SynchronizationContext.Current;
+                    if (ctx != null) ctx.Post(_ => Application.Exit(), null);
+                    else Application.Exit();
+                }
             };
 
             Preview = new GlTerrainControl(map, name, dataFolder, environmentOverride)

@@ -978,12 +978,44 @@ namespace AirstrikeStudio
                 TileAtlasCellSize);
         }
 
+        /// <summary>
+        /// Resolves the tiles directory for the current biome. If the biome lives
+        /// inside a subfolder under <c>textures/</c> (e.g. <c>textures/pack/desert</c>)
+        /// and a matching <c>tiles/pack/</c> folder exists with <c>tiles*.tga</c> sheets,
+        /// that subfolder is used; otherwise the standard <c>tiles/</c> folder is returned.
+        /// </summary>
+        public static string ResolveTilesFolder(string dataFolder, string biome)
+        {
+            string defaultDir = Path.Combine(dataFolder, "tiles");
+            if (string.IsNullOrWhiteSpace(biome)) return defaultDir;
+
+            string[] parts = biome.Replace('/', '\\').Trim('\\').Split('\\');
+            if (parts.Length >= 3 && string.Equals(parts[0], "textures", StringComparison.OrdinalIgnoreCase))
+            {
+                string subDir = Path.Combine(defaultDir, parts[1]);
+                if (Directory.Exists(subDir) && Directory.GetFiles(subDir, "tiles*.tga").Length > 0)
+                    return subDir;
+            }
+            return defaultDir;
+        }
+
+        public static string ResolveTileSheetPath(string dataFolder, string biome, int sheet)
+        {
+            string sub = Path.Combine(ResolveTilesFolder(dataFolder, biome), "tiles" + sheet + ".tga");
+            if (File.Exists(sub)) return sub;
+            return Path.Combine(dataFolder, "tiles", "tiles" + sheet + ".tga");
+        }
+
+        public string TilesFolder => ResolveTilesFolder(dataFolder, biome);
+
+        public string ResolveTileSheet(int sheet) => ResolveTileSheetPath(dataFolder, biome, sheet);
+
         private Material TileMaterial(int sheet, int index)
         {
             string key = sheet + ":" + index;
             if (materials.TryGetValue(key, out var cached)) return cached;
 
-            string path = Path.Combine(dataFolder, "tiles", "tiles" + sheet + ".tga");
+            string path = ResolveTileSheet(sheet);
             if (!File.Exists(path)) return null;
 
             using (var image = Assets.Tga(path))

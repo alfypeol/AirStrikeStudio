@@ -61,19 +61,24 @@ namespace AirstrikeStudio
 
             // Only aircraft and pickup/item families are subject to runtime height rules.
             // A tank whose script happens to hash-match must not be pushed up to Z 100.
+            // Use suffix matching so prefixed/custom object files (e.g. "*_helics.obj",
+            // "*_planes.obj", "chinook.obj", "boss_*_helic.obj", "*_items.obj") work identically
+            // to the base game files.
             string family = Path.GetFileName(def.Source);
             bool isAircraftFamily =
-                string.Equals(family, "helics.obj", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(family, "planes.obj", StringComparison.OrdinalIgnoreCase) ||
-                (string.Equals(family, "bosses.obj", StringComparison.OrdinalIgnoreCase) &&
+                family.EndsWith("helics.obj", StringComparison.OrdinalIgnoreCase) ||
+                family.EndsWith("planes.obj", StringComparison.OrdinalIgnoreCase) ||
+                (family.EndsWith("chinook.obj", StringComparison.OrdinalIgnoreCase) &&
+                 name.IndexOf("heli", StringComparison.OrdinalIgnoreCase) >= 0) ||
+                (family.IndexOf("boss", StringComparison.OrdinalIgnoreCase) >= 0 &&
                  (name.IndexOf("helic", StringComparison.OrdinalIgnoreCase) >= 0 ||
                   name.IndexOf("plane", StringComparison.OrdinalIgnoreCase) >= 0 ||
                   name.IndexOf("zepp", StringComparison.OrdinalIgnoreCase) >= 0));
 
             bool isItemFamily =
-                string.Equals(family, "items.obj", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(family, "powerups.obj", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(family, "bonuses.obj", StringComparison.OrdinalIgnoreCase);
+                family.EndsWith("items.obj", StringComparison.OrdinalIgnoreCase) ||
+                family.EndsWith("powerups.obj", StringComparison.OrdinalIgnoreCase) ||
+                family.EndsWith("bonuses.obj", StringComparison.OrdinalIgnoreCase);
 
             if (!isAircraftFamily && !isItemFamily)
                 return AircraftHeightTerrain;

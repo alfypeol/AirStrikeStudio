@@ -38,6 +38,13 @@ Map Studio offers full dual-engine support with zero configuration required. It 
 
 ---
 
+## What's New in v1.6.0
+
+- **Script Studio Language Upgrades (100% Standard RCSL Bytecode)**: Added `const` named constants, `++`/`--` shorthand, `for` loops (with proper `continue`), `switch / case / default` (single target evaluation, grouped labels, and proper nested `break`), and bitwise OR `|` (`OP_BOR 0x06`) with full syntax highlighting.
+- **Script Studio IDE Power Tools**: Added **Find Across All Scripts (`Ctrl+Shift+F`)**, clickable **Problems & Diagnostics (`F8`)** with an off-thread live status-bar problem badge, **OpenAirStrike Builtin Arity & Opcode Verifier**, **4 Starter Templates (`New Script from Template…`)**, **1-Click Code Formatter (`Ctrl+Shift+I`)**, **Entity Flags Calculator (`self.f3`)**, **Find Units Using This Script** (`.obj` + open map cross-reference), and **Batch Export All `.scr` to `.c` Folder**.
+- **Mod-Pack & Custom Asset Support**: Pack-aware tile sheet resolution (`textures/<pack>/<biome>` → `tiles/<pack>/tiles*.tga`) and suffix-based aircraft/item height rules (`*_helics.obj`, `*_planes.obj`, `chinook.obj`, `boss_*_helic.obj`, `*_items.obj`).
+- **Performance, Rendering & Updater Hardening**: Zero idle CPU/GPU waste (pauses 30 Hz water repaints after 5 s idle and eliminates per-frame water display-list recompilation), unlit placement guide lines, mandatory SHA-256 verification, and UTF-8 (`chcp 65001`) updater scripts.
+
 ## What's New in v1.5.0
 
 - **Live Lighting, Fog & Water Elevation Tuner (`☀ Lighting` quick button / `View → Live Lighting & Atmosphere Tuner…`)**: Modeless floating tuner with 6 one-click atmosphere presets (`Desert Day`, `Grass Day`, `Golden Sunset`, `Night Strike`, `Arctic Fog`, `Volcanic Haze`), live fog/sky color & distance sliders, Sun & Ambient color pickers, Sun direction sliders, Night Mode, and real-time **Water Elevation (`Water Z`)** flooding/draining — all powered by **hardware GPU OpenGL lighting (`GL_LIGHT0`)** for smooth 60+ FPS dragging, with 1-click save to `maps\levels.txt`.

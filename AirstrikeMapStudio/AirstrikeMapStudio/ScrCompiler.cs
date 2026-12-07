@@ -14,7 +14,7 @@ namespace AirstrikeStudio
 
         private static readonly Dictionary<string, int> OpcodeMap = new Dictionary<string, int>(StringComparer.Ordinal)
         {
-            { "*", 0x01 }, { "/", 0x02 }, { "+", 0x03 }, { "-", 0x04 }, { "&", 0x05 },
+            { "*", 0x01 }, { "/", 0x02 }, { "+", 0x03 }, { "-", 0x04 }, { "&", 0x05 }, { "|", 0x06 },
             { "||", 0x07 }, { "&&", 0x08 }, { "==", 0x09 }, { "!=", 0x0A },
             { ">", 0x0B }, { "<", 0x0C }, { ">=", 0x0D }, { "<=", 0x0E }
         };
@@ -28,7 +28,7 @@ namespace AirstrikeStudio
         {
             { "||", 1 }, { "&&", 2 }, { "==", 3 }, { "!=", 3 },
             { "<", 4 }, { ">", 4 }, { "<=", 4 }, { ">=", 4 },
-            { "&", 5 }, { "+", 6 }, { "-", 6 }, { "*", 7 }, { "/", 7 }
+            { "&", 5 }, { "|", 5 }, { "+", 6 }, { "-", 6 }, { "*", 7 }, { "/", 7 }
         };
 
         /// <summary>
@@ -68,7 +68,7 @@ namespace AirstrikeStudio
             @"|(?<num>\d+\.\d*(?:[eE][-+]?\d+)?|\.\d+(?:[eE][-+]?\d+)?|\d+(?:[eE][-+]?\d+)?)" +
             @"|(?<str>""(?:[^""\\]|\\.)*"")" +
             @"|(?<id>[A-Za-z_][A-Za-z0-9_]*)" +
-            @"|(?<op>\|\||&&|==|!=|<=|>=|\+=|-=|\*=|/=|[-+*/&!<>=.,;(){}\[\]])",
+            @"|(?<op>\|\||&&|==|!=|<=|>=|\+=|-=|\*=|/=|\+\+|--|[-+*/&|!<>=.,;:(){}\[\]])",
             RegexOptions.Compiled | RegexOptions.Singleline);
 
         private static List<ScrToken> TokenizeSource(string text)
@@ -147,6 +147,7 @@ namespace AirstrikeStudio
 
             private readonly HashSet<string> routineNames = new HashSet<string>(StringComparer.Ordinal);
             private readonly HashSet<string> globalNames = new HashSet<string>(StringComparer.Ordinal);
+            private readonly Dictionary<string, Expr> constants = new Dictionary<string, Expr>(StringComparer.Ordinal);
 
             public ScrSrcParser(string text)
             {
@@ -241,6 +242,24 @@ namespace AirstrikeStudio
                         }
                         Eat(";");
                     }
+                    else if (w == "const")
+                    {
+                        index++;
+                        string cName = Eat(kind: "id").Text;
+                        Eat("=");
+                        var valTk = Peek();
+                        if (valTk.Kind == "str")
+                        {
+                            index++;
+                            constants[cName] = new Expr { Kind = "s", StrVal = UnquoteString(valTk.Text) };
+                        }
+                        else
+                        {
+                            int bits = NumberBits();
+                            constants[cName] = new Expr { Kind = "f", IntVal = bits };
+                        }
+                        Eat(";");
+                    }
                     else if (w == "var")
                     {
                         index++;
@@ -305,6 +324,13 @@ namespace AirstrikeStudio
                     uint uv = Convert.ToUInt32(hex, 16);
                     return unchecked((int)uv);
                 }
+                if (tk.Kind == "id" && constants.TryGetValue(tk.Text, out var cExpr) && cExpr.Kind == "f")
+                {
+                    index++;
+                    if (!neg) return cExpr.IntVal;
+                    float fVal = BitConverter.ToSingle(BitConverter.GetBytes(cExpr.IntVal), 0);
+                    return FloatToBits(-fVal);
+                }
                 float f = float.Parse(Eat(kind: "num").Text, CultureInfo.InvariantCulture);
                 return FloatToBits(neg ? -f : f);
             }
@@ -360,18 +386,45 @@ namespace AirstrikeStudio
                         var body = Block();
                         return new Stmt { Kind = "while", Lhs = cond, ThenBody = body };
                     }
+                    if (w == "for")
+                    {
+                        return ParseForStmt();
+                    }
+                    if (w == "switch")
+                    {
+                        return ParseSwitchStmt();
+                    }
                 }
 
+                var stmt = ParseSimpleStmt();
+                Eat(";");
+                return stmt;
+            }
+
+            private Stmt ParseSimpleStmt()
+            {
                 var expr = ParseExpr();
                 var next = Peek();
                 string op = next.Text;
+                if (next.Kind == "op" && (op == "++" || op == "--"))
+                {
+                    index++;
+                    if (expr.Kind != "field" && expr.Kind != "var" && expr.Kind != "glob")
+                        Error("Cannot increment/decrement this expression");
+                    return new Stmt
+                    {
+                        Kind = "opassign",
+                        Op = op == "++" ? "+" : "-",
+                        Lhs = expr,
+                        Rhs = new Expr { Kind = "f", IntVal = FloatToBits(1.0f) },
+                    };
+                }
                 if (next.Kind == "op" && (op == "=" || op == "+=" || op == "-=" || op == "*=" || op == "/="))
                 {
                     index++;
                     if (expr.Kind != "field" && expr.Kind != "var" && expr.Kind != "glob")
                         Error("Cannot assign to this expression");
                     var rhs = ParseExpr();
-                    Eat(";");
                     if (op == "=")
                         return new Stmt { Kind = "assign", Lhs = expr, Rhs = rhs };
                     else
@@ -379,11 +432,114 @@ namespace AirstrikeStudio
                 }
                 if (expr.Kind == "call")
                 {
-                    Eat(";");
                     return new Stmt { Kind = "callstmt", Lhs = expr };
                 }
                 Error("Expected a statement");
                 return null;
+            }
+
+            private Stmt ParseForStmt()
+            {
+                index++; // eat 'for'
+                Eat("(");
+                Stmt initStmt = null;
+                if (Peek().Text != ";")
+                    initStmt = ParseSimpleStmt();
+                Eat(";");
+
+                Expr cond = new Expr { Kind = "f", IntVal = FloatToBits(1.0f) };
+                if (Peek().Text != ";")
+                    cond = ParseExpr();
+                Eat(";");
+
+                Stmt stepStmt = null;
+                if (Peek().Text != ")")
+                    stepStmt = ParseSimpleStmt();
+                Eat(")");
+
+                Eat("{");
+                var body = Block();
+                return new Stmt
+                {
+                    Kind = "for",
+                    InitStmt = initStmt,
+                    Lhs = cond,
+                    StepStmt = stepStmt,
+                    ThenBody = body,
+                };
+            }
+
+            private Stmt ParseSwitchStmt()
+            {
+                index++; // eat 'switch'
+                Eat("(");
+                var target = ParseExpr();
+                Eat(")");
+                Eat("{");
+
+                var cases = new List<Tuple<List<Expr>, List<Stmt>>>();
+                List<Stmt> defaultBody = null;
+
+                while (!Accept("}"))
+                {
+                    if (Peek().Kind == "eof") Error("Missing '}' in switch statement");
+
+                    var labels = new List<Expr>();
+                    bool hasDefault = false;
+
+                    // Collect consecutive 'case X:' and 'default:' labels sharing the same section body
+                    while (Peek().Kind == "id" && (Peek().Text == "case" || Peek().Text == "default"))
+                    {
+                        if (Peek().Text == "case")
+                        {
+                            index++;
+                            labels.Add(ParseExpr());
+                            Eat(":");
+                        }
+                        else
+                        {
+                            index++;
+                            Eat(":");
+                            if (defaultBody != null || hasDefault)
+                                Error("Duplicate 'default:' label in switch statement");
+                            hasDefault = true;
+                        }
+                    }
+
+                    if (labels.Count == 0 && !hasDefault)
+                        Error("Expected 'case' or 'default' inside switch");
+
+                    var body = ParseSwitchSectionBody();
+                    if (hasDefault)
+                    {
+                        // Any 'case' labels grouped with 'default:' naturally execute the default body
+                        defaultBody = body;
+                    }
+                    else
+                    {
+                        cases.Add(Tuple.Create(labels, body));
+                    }
+                }
+
+                return new Stmt
+                {
+                    Kind = "switch",
+                    Lhs = target,
+                    SwitchCases = cases,
+                    ElseBody = defaultBody,
+                };
+            }
+
+            private List<Stmt> ParseSwitchSectionBody()
+            {
+                var stmts = new List<Stmt>();
+                while (Peek().Kind != "eof" && Peek().Text != "}")
+                {
+                    if (Peek().Kind == "id" && (Peek().Text == "case" || Peek().Text == "default"))
+                        break;
+                    stmts.Add(ParseStmt());
+                }
+                return stmts;
             }
 
             private Stmt ParseIfStmt()
@@ -521,6 +677,11 @@ namespace AirstrikeStudio
                                 Error("latent(...) duration must be a numeric constant");
                         }
                         w = Eat(kind: "id").Text;
+                    }
+
+                    if (!isLatent && constants.TryGetValue(w, out var constExpr))
+                    {
+                        return constExpr;
                     }
 
                     if (Peek().Text == "(" && Peek().Kind == "op")
@@ -700,10 +861,14 @@ namespace AirstrikeStudio
                 }
                 else if (k == "break")
                 {
+                    if (loops.Count == 0 || loops.Peek().Item2 == null)
+                        throw new InvalidDataException("'break' used outside of a loop or switch case.");
                     code.Add(new AsmItem { Kind = "jmp", TargetLabel = loops.Peek().Item2 });
                 }
                 else if (k == "continue")
                 {
+                    if (loops.Count == 0 || loops.Peek().Item1 == null)
+                        throw new InvalidDataException("'continue' used outside of a loop.");
                     code.Add(new AsmItem { Kind = "jmp", TargetLabel = loops.Peek().Item1 });
                 }
                 else if (k == "if")
@@ -732,6 +897,66 @@ namespace AirstrikeStudio
                     loops.Pop();
                     code.Add(new AsmItem { Kind = "jmp", TargetLabel = head });
                     code.Add(new AsmItem { Kind = "L", TargetLabel = exit });
+                }
+                else if (k == "for")
+                {
+                    if (s.InitStmt != null)
+                        CompileStmt(s.InitStmt);
+                    string head = NextLabel();
+                    string step = NextLabel();
+                    string exit = NextLabel();
+                    code.Add(new AsmItem { Kind = "L", TargetLabel = head });
+                    CondJz(s.Lhs, exit);
+                    loops.Push(Tuple.Create(step, exit));
+                    Block(s.ThenBody);
+                    loops.Pop();
+                    code.Add(new AsmItem { Kind = "L", TargetLabel = step });
+                    if (s.StepStmt != null)
+                        CompileStmt(s.StepStmt);
+                    code.Add(new AsmItem { Kind = "jmp", TargetLabel = head });
+                    code.Add(new AsmItem { Kind = "L", TargetLabel = exit });
+                }
+                else if (k == "switch")
+                {
+                    // Evaluate switch target ONCE so expressions with side effects (e.g. random()) are not re-evaluated per case.
+                    Expr evalTarget = s.Lhs;
+                    if (evalTarget.Kind != "var" && evalTarget.Kind != "glob")
+                    {
+                        ValueToReg(evalTarget, 15);
+                        evalTarget = new Expr { Kind = "var", IntVal = 15 };
+                    }
+
+                    string exitLabel = NextLabel();
+                    string outerContinue = loops.Count > 0 ? loops.Peek().Item1 : null;
+                    loops.Push(Tuple.Create(outerContinue, exitLabel));
+
+                    var cases = s.SwitchCases ?? new List<Tuple<List<Expr>, List<Stmt>>>();
+                    for (int i = 0; i < cases.Count; i++)
+                    {
+                        var labels = cases[i].Item1;
+                        var body = cases[i].Item2;
+                        string nextCase = NextLabel();
+
+                        Expr cond = new Expr { Kind = "bin", StrVal = "==", Left = evalTarget, Right = labels[0] };
+                        for (int j = 1; j < labels.Count; j++)
+                        {
+                            var eq = new Expr { Kind = "bin", StrVal = "==", Left = evalTarget, Right = labels[j] };
+                            cond = new Expr { Kind = "bin", StrVal = "||", Left = cond, Right = eq };
+                        }
+
+                        CondJz(cond, nextCase);
+                        Block(body);
+                        code.Add(new AsmItem { Kind = "jmp", TargetLabel = exitLabel });
+                        code.Add(new AsmItem { Kind = "L", TargetLabel = nextCase });
+                    }
+
+                    if (s.ElseBody != null && s.ElseBody.Count > 0)
+                    {
+                        Block(s.ElseBody);
+                    }
+
+                    loops.Pop();
+                    code.Add(new AsmItem { Kind = "L", TargetLabel = exitLabel });
                 }
                 else
                 {

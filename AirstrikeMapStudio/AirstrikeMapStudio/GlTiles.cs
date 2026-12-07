@@ -162,7 +162,10 @@ namespace AirstrikeStudio
             if (!EraseTile)
             {
                 // Validate the tile exists in this sheet before committing to a stroke.
-                using (var bitmap = Assets.Tga(Path.Combine(assetRoot, "tiles", "tiles" + TileSheet + ".tga")))
+                string sheetPath = terrainProvider != null
+                    ? terrainProvider.ResolveTileSheet(TileSheet)
+                    : Path.Combine(assetRoot, "tiles", "tiles" + TileSheet + ".tga");
+                using (var bitmap = Assets.Tga(sheetPath))
                 {
                     if (TerrainViewer.AtlasRectangle(bitmap.Width, bitmap.Height, TileIndex).IsEmpty)
                         throw new ArgumentException("Tile is outside this sheet.");
@@ -424,7 +427,9 @@ namespace AirstrikeStudio
         {
             if (cursorTexture != 0 && cursorSheet == sheet && cursorIndex == index) return;
 
-            string path = Path.Combine(assetRoot, "tiles", "tiles" + sheet + ".tga");
+            string path = terrainProvider != null
+                ? terrainProvider.ResolveTileSheet(sheet)
+                : Path.Combine(assetRoot, "tiles", "tiles" + sheet + ".tga");
             using (var atlas = Assets.Tga(path))
             {
                 var rect = TerrainViewer.AtlasRectangle(atlas.Width, atlas.Height, index);
@@ -597,7 +602,9 @@ namespace AirstrikeStudio
         /// </summary>
         public void PickTile(IWin32Window owner)
         {
-            string tilesDir = Path.Combine(assetRoot, "tiles");
+            string tilesDir = terrainProvider != null
+                ? terrainProvider.TilesFolder
+                : Path.Combine(assetRoot, "tiles");
             if (!Directory.Exists(tilesDir))
             {
                 MessageBox.Show(owner, "No 'tiles' folder found.", "Tile picker");

@@ -392,12 +392,12 @@ namespace AirstrikeStudio
 
             ct.ThrowIfCancellationRequested();
 
-            if (!string.IsNullOrEmpty(expectedSha))
-            {
-                string actualSha = await Task.Run(() => ComputeFileSha256(zipPath), ct).ConfigureAwait(false);
-                if (!string.Equals(actualSha, expectedSha, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidDataException($"SHA-256 verification failed for {release.AssetName}. Expected {expectedSha}, got {actualSha}.");
-            }
+            if (string.IsNullOrEmpty(expectedSha))
+                throw new InvalidDataException($"Refusing to install {release.AssetName}: release is missing a SHA-256 checksum (.sha256 asset or SHA256 release note).");
+
+            string actualSha = await Task.Run(() => ComputeFileSha256(zipPath), ct).ConfigureAwait(false);
+            if (!string.Equals(actualSha, expectedSha, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException($"SHA-256 verification failed for {release.AssetName}. Expected {expectedSha}, got {actualSha}.");
 
             await Task.Run(() =>
             {
@@ -439,6 +439,7 @@ namespace AirstrikeStudio
         {
             var sb = new StringBuilder();
             sb.AppendLine("@echo off");
+            sb.AppendLine("chcp 65001 >NUL");
             sb.AppendLine("setlocal");
             sb.AppendLine($"set \"PID={currentPid}\"");
             sb.AppendLine($"set \"SRC={payloadDir.TrimEnd('\\')}\"");
@@ -503,7 +504,7 @@ namespace AirstrikeStudio
 
             string scriptPath = Path.Combine(stagingRoot, "apply_update.cmd");
             string scriptText = BuildUpdaterBatchScript(pid, payloadDir, installDir, stagingRoot, exeName);
-            File.WriteAllText(scriptPath, scriptText, Encoding.ASCII);
+            File.WriteAllText(scriptPath, scriptText, new UTF8Encoding(false));
 
             var psi = new ProcessStartInfo
             {

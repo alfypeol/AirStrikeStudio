@@ -231,6 +231,7 @@ namespace AirstrikeStudio
                 glPopMatrix();
             }
 
+            glDisable(GL_LIGHTING);
             glDisable(GL_TEXTURE_2D);
             glDisable(GL_FOG);
             glDisable(GL_DEPTH_TEST);

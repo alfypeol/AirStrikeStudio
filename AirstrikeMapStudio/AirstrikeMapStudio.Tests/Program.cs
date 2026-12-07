@@ -796,9 +796,9 @@ namespace AirstrikeMapStudio.Tests
                 "AppUpdater.ParseReleaseJson selects trusted x86 zip and SHA-256 metadata");
 
             string bat = AppUpdater.BuildUpdaterBatchScript(12345, @"C:\Temp\stage\extracted", @"C:\Apps\AS3D", @"C:\Temp\stage");
-            Check(bat.Contains("set \"PID=12345\"") && bat.Contains("xcopy") && bat.Contains("if errorlevel 1")
+            Check(bat.Contains("chcp 65001") && bat.Contains("set \"PID=12345\"") && bat.Contains("xcopy") && bat.Contains("if errorlevel 1")
                   && bat.Contains(".prev") && bat.Contains("last_update_error.log") && bat.Contains("rmdir /S /Q"),
-                "AppUpdater.BuildUpdaterBatchScript includes logging, backup, exit-code check, and rollback");
+                "AppUpdater.BuildUpdaterBatchScript includes UTF-8 chcp, logging, backup, exit-code check, and rollback");
         }
 
         private static void RunCampaignAndAtmosphereTests()
@@ -823,6 +823,149 @@ namespace AirstrikeMapStudio.Tests
                 "AtmosphereState.Clone creates independent snapshot");
         }
 
+        private static void RunScriptStudioV16Tests()
+        {
+            string advancedSrc = @"
+slots 24;
+entry init = r0;
+entry main = r1;
+globals self;
+functions sleep, Shoot;
+
+const PHASE_A = 1;
+const PHASE_B = 2;
+const LIMIT = 5;
+
+var float v16 = PHASE_A;
+var float v17 = 0;
+
+routine r0 {
+    v16 = PHASE_A;
+    v17 = 0;
+    return;
+}
+
+routine r1 {
+    for (v17 = 0; v17 < LIMIT; v17++) {
+        if (v17 == 2) { continue; }
+        Shoot(self, 0, 1);
+    }
+    v17--;
+    v16 = v16 | PHASE_B;
+    switch (v16) {
+        case PHASE_A:
+        case PHASE_B:
+            Shoot(self, 0, 1);
+            break;
+        default:
+            pushf(0.5);
+            latent sleep();
+            break;
+    }
+    return;
+}";
+            var compiled = ScrFile.CompileSource(advancedSrc);
+            byte[] raw = compiled.Build();
+            var reparsed = ScrFile.Parse(raw);
+            Check(raw.Length > 56 && reparsed.Code.Count > 10,
+                "ScrCompiler v1.6 compiles const, ++/--, for/continue, |, and switch/case to valid RCSL");
+            Check(reparsed.Code.Any(ins => (ins.Item1 & 0xFF) == 0x06),
+                "ScrCompiler emits OP_BOR (0x06) for bitwise OR matching OpenAirStrike VM");
+
+            foreach (var tmpl in ScriptStudioTools.Templates)
+            {
+                var tc = ScrFile.CompileSource(tmpl.SourceCode);
+                byte[] tb = tc.Build();
+                var tp = ScrFile.Parse(tb);
+                Check(tb.Length > 56 && tp.Code.Count > 0,
+                    "ScriptStudioTools template compiles cleanly: " + tmpl.Title);
+            }
+
+            var errDiags = ScriptStudioTools.AnalyzeSource("slots 16;\nroutine r0 {\n  bad_token ???\n}\n", false);
+            Check(errDiags.Any(d => d.Severity == "Error" && d.Line == 3),
+                "ScriptStudioTools.AnalyzeSource reports exact syntax error line");
+
+            var seqDiags = ScriptStudioTools.AnalyzeSource("slots 16;\nfunctions TerraMorph;\nroutine r0 {\n  TerraMorph(0, 0);\n  return;\n}\n", strictAs3d: true);
+            Check(seqDiags.Any(d => d.Severity == "Warning" && d.Line == 4 && d.Message.Contains("TerraMorph")),
+                "ScriptStudioTools.AnalyzeSource flags Sequel-only builtin in strict AS3D mode");
+
+            var arityDiags = ScriptStudioTools.AnalyzeSource("slots 16;\nglobals self;\nfunctions Shoot;\nroutine r0 {\n  Shoot(self, 0);\n  return;\n}\n", strictAs3d: false);
+            Check(arityDiags.Any(d => d.Severity == "Warning" && d.Line == 5 && d.Message.Contains("expects 3 arg(s)")),
+                "ScriptStudioTools.AnalyzeSource catches OpenAirStrike builtin arity mismatch");
+
+            Check(ScriptStudioTools.LookupEntityFieldHint("self.f34").Contains("health"),
+                "ScriptStudioTools.LookupEntityFieldHint resolves self.f34 to health");
+            Check(ScriptStudioTools.ParseSignatureArity("Shoot(weaponName, tagName, dirVec)") == 3
+                  && ScriptStudioTools.ParseSignatureArity("sleep()") == 0,
+                "ScriptStudioTools.ParseSignatureArity parses 0-arg and multi-arg signatures");
+
+            string messy = "routine r0 {\nif (v16 == 1) {\nswitch (v17) {\ncase 0:\nShoot(self, 0, 1);\nbreak;\ndefault:\nbreak;\n}\n}\n}";
+            string formatted = ScriptStudioTools.FormatScriptSource(messy);
+            Check(formatted.Contains("    if (v16 == 1) {\r\n        switch (v17) {\r\n        case 0:\r\n            Shoot(self, 0, 1);"),
+                "ScriptStudioTools.FormatScriptSource indents nested blocks and switch/case labels cleanly");
+
+            // Bytecode behavior tests for v1.6 switch bug fixes:
+            // 1. switch(random()) must call random() exactly ONCE across multiple cases.
+            string singleEvalSrc = @"
+slots 20;
+entry main = r0;
+functions random, debug;
+routine r0 {
+    switch (random()) {
+        case 0:
+            debug();
+            break;
+        case 1:
+            debug();
+            break;
+        case 2:
+        default:
+            debug();
+            break;
+    }
+    return;
+}";
+            var singleEval = ScrFile.CompileSource(singleEvalSrc);
+            int randomFuncIdx = singleEval.Funcs.IndexOf("random");
+            int randomCalls = singleEval.Code.Count(ins => (ins.Item1 & 0xFF) == 0x1C && ins.Item2 == -(randomFuncIdx + 1));
+            Check(randomCalls == 1, "switch(random()) evaluates target expression exactly once (not once per case)");
+
+            // 2. case X: default: grouping must preserve the default/rage body (not drop it).
+            int debugFuncIdx = singleEval.Funcs.IndexOf("debug");
+            int debugCalls = singleEval.Code.Count(ins => (ins.Item1 & 0xFF) == 0x1C && ins.Item2 == -(debugFuncIdx + 1));
+            Check(debugCalls == 3, "switch case X: default: preserves the grouped body (all 3 debug calls emitted)");
+
+            // 3. Nested break inside if inside switch inside while(1) must jump to switch exit (NOT exit while loop).
+            string nestedBreakSrc = @"
+slots 20;
+entry main = r0;
+functions debug;
+var float v16 = 0;
+var float v17 = 0;
+routine r0 {
+    while (1) {
+        switch (v16) {
+            case 0:
+                if (v17 == 1) {
+                    break;
+                }
+                debug();
+                break;
+        }
+        v17++;
+    }
+    return;
+}";
+            var nestedBreak = ScrFile.CompileSource(nestedBreakSrc);
+            // Find the JMP emitted by the nested 'break' (first OP_JMP=0x1B before the debug() call)
+            int debugCallPos = nestedBreak.Code.FindIndex(ins => (ins.Item1 & 0xFF) == 0x1C);
+            int nestedBreakPos = nestedBreak.Code.FindIndex(0, debugCallPos, ins => (ins.Item1 & 0xFF) == 0x1B);
+            int whileBackJmpPos = nestedBreak.Code.FindLastIndex(ins => (ins.Item1 & 0xFF) == 0x1B);
+            int breakTarget = nestedBreakPos >= 0 ? nestedBreakPos + nestedBreak.Code[nestedBreakPos].Item2 : -1;
+            Check(nestedBreakPos >= 0 && breakTarget > debugCallPos && breakTarget < whileBackJmpPos,
+                "nested break inside switch jumps to switch exit (before enclosing while back-edge)");
+        }
+
         [STAThread]
         private static int Main(string[] args)
         {
@@ -841,6 +984,7 @@ namespace AirstrikeMapStudio.Tests
             RunEncounterStatsAndTerrainRegionTests();
             RunAutoUpdaterTests();
             RunCampaignAndAtmosphereTests();
+            RunScriptStudioV16Tests();
             RunMapRoundTripTests();
             RunScriptRoundTripTests();
 

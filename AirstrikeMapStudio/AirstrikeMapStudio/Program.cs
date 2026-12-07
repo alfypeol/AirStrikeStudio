@@ -48,6 +48,7 @@ namespace AirstrikeStudio
                 if (args.Length > 0 && args[0] == "--self-test")    return Test(args.Skip(1).ToArray());
                 if (args.Length > 0 && args[0] == "--render-test")  { Render(args[1], args[2], args[3]); return 0; }
                 if (args.Length >= 3 && args[0] == "--screenshot")  { CaptureScreenshot(args[1], args[2], args.Length > 3 ? args[3] : null); return 0; }
+                if (args.Length >= 5 && args[0] == "--row-screenshots") { CaptureRowScreenshots(args[1], args[2], args[3], args[4]); return 0; }
                 if (args.Length >= 2 && args[0] == "--doc-screenshots") { CaptureAllDocScreenshots(args[1], args.Length > 2 ? args[2] : null, args.Length > 3 ? args[3] : null); return 0; }
 
                 Application.EnableVisualStyles();
@@ -702,6 +703,57 @@ routine r10 {
                 }
 
                 SaveCompositeScreenshot(viewer, outputFile);
+            }
+        }
+
+        private static void CaptureRowScreenshots(string mapFile, string outputDir, string gameData, string rowsCsv)
+        {
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            Directory.CreateDirectory(outputDir);
+
+            Map map = Map.Load(File.ReadAllBytes(mapFile));
+            string dataRoot = ResolveDataRoot(gameData, mapFile) ?? gameData;
+            int[] rows = rowsCsv.Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(s => int.TryParse(s.Trim(), out int v) ? v : -1)
+                .Where(v => v >= 0 && v < map.Height)
+                .ToArray();
+
+            using (var viewer = new GlTerrainWindow(map, Path.GetFileName(mapFile), dataRoot))
+            {
+                viewer.StartPosition = FormStartPosition.Manual;
+                viewer.Location = new Point(30, 30);
+                viewer.Size = new Size(1440, 800);
+                viewer.Show();
+                viewer.BringToFront();
+
+                foreach (int targetRow in rows)
+                {
+                    int bestIdx = -1;
+                    int bestDist = int.MaxValue;
+                    for (int i = 0; i < map.Objects.Count; i++)
+                    {
+                        int dy = Math.Abs((map.Objects[i].Y - 1) - targetRow);
+                        int dx = Math.Abs(map.Objects[i].X - (map.Width / 2));
+                        int d = dy * 4 + dx;
+                        if (d < bestDist) { bestDist = d; bestIdx = i; }
+                    }
+                    viewer.Preview.CancelPlacement();
+                    if (bestIdx >= 0)
+                    {
+                        viewer.Preview.SetObjectSelection(new int[] { bestIdx });
+                        viewer.Preview.FitNavigation(true);
+                        viewer.Preview.SetObjectSelection(Array.Empty<int>());
+                    }
+                    for (int f = 0; f < 10; f++)
+                    {
+                        viewer.Refresh();
+                        Application.DoEvents();
+                        System.Threading.Thread.Sleep(25);
+                    }
+                    string outPath = Path.Combine(outputDir, $"row_{targetRow:D3}.png");
+                    SaveCompositeScreenshot(viewer, outPath);
+                }
             }
         }
 

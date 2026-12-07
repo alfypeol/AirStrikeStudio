@@ -96,6 +96,10 @@ namespace AirstrikeStudio
         private ToolStripStatusLabel statusCursor;
         private ToolStripStatusLabel statusDocInfo;
         private ToolStripStatusLabel statusMode;
+        private ToolStripStatusLabel statusProblems;
+        private Timer liveDiagTimer;
+        private int liveDiagGen;
+        private List<ScriptDiagnosticItem> latestDiagnostics = new List<ScriptDiagnosticItem>();
         private readonly Stack<Tuple<string, string, int, int>> navBackStack = new Stack<Tuple<string, string, int, int>>();
 
         public sealed class TextUndoManager
@@ -541,6 +545,7 @@ namespace AirstrikeStudio
             {
                 CheckScriptCompatibility();
                 PopulateApiList();
+                ScheduleLiveDiagnostics();
             };
         }
 
@@ -553,11 +558,17 @@ namespace AirstrikeStudio
             var assignItem = moreToolsMenu.Items.Add("Assign to Selected Map Unit", null, (s, e) => AssignToCurrentMapUnit());
             assignItem.Enabled = preview != null && preview.SelectedIndex >= 0;
             moreToolsMenu.Items.Add("New / Clone Script…", null, (s, e) => ShowNewCloneDialog());
+            moreToolsMenu.Items.Add("New Script from Template…", null, (s, e) => ShowNewTemplateDialog());
             var restoreBakItem = moreToolsMenu.Items.Add("Restore Original Backup (.bak)", null, (s, e) => RestoreFromBackup());
             moreToolsMenu.Items.Add(new ToolStripSeparator());
             moreToolsMenu.Items.Add("Find in Script… (Ctrl+F)", null, (s, e) => ShowFindBar(false));
             moreToolsMenu.Items.Add("Find && Replace… (Ctrl+H)", null, (s, e) => ShowFindBar(true));
+            moreToolsMenu.Items.Add("Find Across All Scripts… (Ctrl+Shift+F)", null, (s, e) => ShowFindAcrossScripts());
+            moreToolsMenu.Items.Add("Find Units Using This Script…", null, (s, e) => ShowScriptReferences());
             moreToolsMenu.Items.Add("Go to Line… (Ctrl+G)", null, (s, e) => ShowGoToLineDialog(ActiveEditableBox));
+            moreToolsMenu.Items.Add("Problems && Diagnostics… (F8)", null, (s, e) => ShowDiagnosticsDialog());
+            moreToolsMenu.Items.Add("Format / Auto-Indent Script (Ctrl+Shift+I)", null, (s, e) => FormatCurrentScript());
+            moreToolsMenu.Items.Add("Entity Flags Calculator (self.f3)…", null, (s, e) => ShowFlagCalculator());
             moreToolsMenu.Items.Add(new ToolStripSeparator());
             moreToolsMenu.Items.Add("Toggle Word Wrap (Alt+Z)", null, (s, e) =>
             {
@@ -572,6 +583,7 @@ namespace AirstrikeStudio
             moreToolsMenu.Items.Add("Compile Source to ASM View", null, (s, e) => CompileSourceToAsmPreview());
             moreToolsMenu.Items.Add("Export Decompiled C (.c)…", null, (s, e) => ExportFile(false));
             moreToolsMenu.Items.Add("Export Assembly (.asm)…", null, (s, e) => ExportFile(true));
+            moreToolsMenu.Items.Add("Batch Export All .scr to C Folder…", null, (s, e) => RunBatchExportAllScripts());
             moreToolsMenu.Items.Add(new ToolStripSeparator());
             moreToolsMenu.Items.Add("Open in External ScriptStudio.py…", null, (s, e) => LaunchExternalScriptStudio());
 
@@ -1264,6 +1276,233 @@ namespace AirstrikeStudio
             }
         }
 
+        // ── v1.6.0 Script Studio Tools (Find Across All, Problems, Templates) ──
+        private void JumpToSourceLine(int oneBasedLine)
+        {
+            if (editorTabs != null && tabSource != null)
+                editorTabs.SelectedTab = tabSource;
+            if (sourceBox == null || sourceBox.IsDisposed) return;
+            int lineIdx = Math.Max(0, Math.Min(Math.Max(0, sourceBox.Lines.Length - 1), oneBasedLine - 1));
+            int charIdx = sourceBox.GetFirstCharIndexFromLine(lineIdx);
+            if (charIdx >= 0)
+            {
+                int len = lineIdx < sourceBox.Lines.Length ? sourceBox.Lines[lineIdx].Length : 0;
+                sourceBox.SelectionStart = charIdx;
+                sourceBox.SelectionLength = len;
+                sourceBox.ScrollToCaret();
+                sourceBox.Focus();
+            }
+        }
+
+        private void ShowFindAcrossScripts()
+        {
+            string scriptsDir = assets != null ? Path.Combine(assets.Root, "scripts") : "";
+            using (var dlg = new FindAcrossScriptsDialog(scriptsDir, (fullPath, line) =>
+            {
+                OpenOrSelectScript(fullPath);
+                JumpToSourceLine(line);
+            }))
+            {
+                dlg.ShowDialog(this);
+            }
+        }
+
+        private void FormatCurrentScript()
+        {
+            if (editorTabs != null && tabSource != null)
+                editorTabs.SelectedTab = tabSource;
+            if (sourceBox == null || sourceBox.IsDisposed) return;
+
+            string formatted = ScriptStudioTools.FormatScriptSource(sourceBox.Text);
+            if (formatted == sourceBox.Text)
+            {
+                scriptStatusLabel.Text = "Script formatting is already clean.";
+                return;
+            }
+
+            int caret = sourceBox.SelectionStart;
+            sourceUndo?.PushSnapshot();
+            sourceBox.Text = formatted;
+            sourceBox.SelectionStart = Math.Min(caret, sourceBox.Text.Length);
+            sourceBox.SelectionLength = 0;
+            sourceUndo?.PushSnapshot();
+            scriptStatusLabel.Text = "✔ Formatted and auto-indented script (Ctrl+Z to undo).";
+        }
+
+        private void ShowFlagCalculator()
+        {
+            using (var dlg = new FlagBitmaskDialog())
+            {
+                if (dlg.ShowDialog(this) == DialogResult.OK && sourceBox != null && !sourceBox.IsDisposed)
+                {
+                    if (editorTabs != null && tabSource != null)
+                        editorTabs.SelectedTab = tabSource;
+                    sourceUndo?.PushSnapshot();
+                    sourceBox.SelectedText = dlg.InsertSnippet;
+                    sourceUndo?.PushSnapshot();
+                    sourceBox.Focus();
+                }
+            }
+        }
+
+        private void ShowScriptReferences()
+        {
+            if (string.IsNullOrWhiteSpace(currentRelPath))
+            {
+                MessageBox.Show(this, "Open a .scr script first.", "Find Units Using This Script", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            var refs = ScriptStudioTools.FindScriptReferences(assets, preview?.Map, currentRelPath);
+            using (var dlg = new ScriptReferencesDialog(
+                currentRelPath,
+                refs.Item1,
+                refs.Item2,
+                preview != null ? (Action<int>)(idx => preview.SelectListedObject(idx, true)) : null))
+            {
+                dlg.ShowDialog(this);
+            }
+        }
+
+        private void ShowDiagnosticsDialog()
+        {
+            bool strictAs3d = targetEngineCombo != null && targetEngineCombo.SelectedIndex == 1;
+            var diags = ScriptStudioTools.AnalyzeSource(sourceBox?.Text ?? "", strictAs3d);
+            UpdateProblemsBadge(diags);
+            using (var dlg = new ScriptDiagnosticsDialog(diags, JumpToSourceLine))
+            {
+                dlg.ShowDialog(this);
+            }
+        }
+
+        private void ScheduleLiveDiagnostics()
+        {
+            if (IsDisposed || liveDiagTimer == null) return;
+            liveDiagTimer.Stop();
+            liveDiagTimer.Start();
+        }
+
+        private void RunLiveDiagnosticsNow()
+        {
+            if (IsDisposed || sourceBox == null || sourceBox.IsDisposed) return;
+            string src = sourceBox.Text;
+            if (string.IsNullOrWhiteSpace(src))
+            {
+                liveDiagGen++;
+                UpdateProblemsBadge(new List<ScriptDiagnosticItem>());
+                return;
+            }
+            bool strictAs3d = targetEngineCombo != null && targetEngineCombo.SelectedIndex == 1;
+            int gen = ++liveDiagGen;
+            System.Threading.Tasks.Task.Run(() => ScriptStudioTools.AnalyzeSource(src, strictAs3d))
+                .ContinueWith(t =>
+                {
+                    if (t.IsFaulted || IsDisposed || !IsHandleCreated) return;
+                    var diags = t.Result;
+                    try
+                    {
+                        BeginInvoke((Action)(() =>
+                        {
+                            if (!IsDisposed && gen == liveDiagGen)
+                                UpdateProblemsBadge(diags);
+                        }));
+                    }
+                    catch (Exception ex) { AppLog.Warn(ex); }
+                });
+        }
+
+        private void UpdateProblemsBadge(List<ScriptDiagnosticItem> diags)
+        {
+            latestDiagnostics = diags ?? new List<ScriptDiagnosticItem>();
+            if (statusProblems == null) return;
+            int errs = latestDiagnostics.Count(d => d.Severity == "Error");
+            int warns = latestDiagnostics.Count(d => d.Severity != "Error");
+            if (errs == 0 && warns == 0)
+            {
+                statusProblems.Text = "✔ 0 problems";
+                statusProblems.ForeColor = Color.FromArgb(187, 247, 208);
+            }
+            else if (errs > 0)
+            {
+                statusProblems.Text = warns > 0
+                    ? $"✖ {errs} err • {warns} warn (F8)"
+                    : $"✖ {errs} error{(errs == 1 ? "" : "s")} (F8)";
+                statusProblems.ForeColor = Color.FromArgb(254, 202, 202);
+            }
+            else
+            {
+                statusProblems.Text = $"⚠ {warns} warning{(warns == 1 ? "" : "s")} (F8)";
+                statusProblems.ForeColor = Color.FromArgb(254, 240, 138);
+            }
+        }
+
+        private async void RunBatchExportAllScripts()
+        {
+            string scriptsDir = assets != null ? Path.Combine(assets.Root, "scripts") : "";
+            if (string.IsNullOrWhiteSpace(scriptsDir) || !Directory.Exists(scriptsDir))
+            {
+                MessageBox.Show(this, "Could not locate data\\scripts folder.", "Batch Export Scripts", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+            if (!FolderPicker.ShowDialog(this, "Choose output folder for decompiled .c scripts", scriptsDir, out string outDir))
+                return;
+
+            scriptStatusLabel.Text = "Batch-decompiling all .scr scripts…";
+            try
+            {
+                var res = await System.Threading.Tasks.Task.Run(() => ScriptStudioTools.BatchExportScriptsToC(scriptsDir, outDir));
+                if (IsDisposed) return;
+                string msg = $"Exported {res.Item1} script(s) to:\n{outDir}" + (res.Item2 > 0 ? $"\n({res.Item2} skipped/failed)" : "");
+                scriptStatusLabel.Text = $"✔ Batch exported {res.Item1} .c scripts.";
+                MessageBox.Show(this, msg, "Batch Export Complete", MessageBoxButtons.OK, MessageBoxIcon.Information);
+            }
+            catch (Exception ex)
+            {
+                if (!IsDisposed)
+                    MessageBox.Show(this, "Batch export failed:\n\n" + ex.Message, "Batch Export", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        private void ShowNewTemplateDialog()
+        {
+            string scriptsDir = assets != null ? Path.Combine(assets.Root, "scripts") : "";
+            if (string.IsNullOrWhiteSpace(scriptsDir) || !Directory.Exists(scriptsDir))
+            {
+                MessageBox.Show(this, "Could not locate data\\scripts folder.", "New Script from Template", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
+
+            using (var dlg = new NewScriptTemplateDialog())
+            {
+                if (dlg.ShowDialog(this) != DialogResult.OK || dlg.ChosenTemplate == null) return;
+
+                string fileName = dlg.ChosenFileName;
+                if (string.IsNullOrWhiteSpace(fileName)) fileName = dlg.ChosenTemplate.SuggestedFileName;
+                if (!fileName.EndsWith(".scr", StringComparison.OrdinalIgnoreCase)) fileName += ".scr";
+
+                string outPath = Path.Combine(scriptsDir, fileName);
+                if (File.Exists(outPath))
+                {
+                    if (MessageBox.Show(this, $"Overwrite existing script '{fileName}'?", "Overwrite Script", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes)
+                        return;
+                }
+
+                try
+                {
+                    var compiled = ScrFile.CompileSource(dlg.ChosenTemplate.SourceCode);
+                    byte[] bytes = compiled.Build();
+                    string dir = Path.GetDirectoryName(outPath);
+                    if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                    File.WriteAllBytes(outPath, bytes);
+                    ScanScripts(outPath);
+                    scriptStatusLabel.Text = $"✔ Created and compiled '{fileName}' from template ({bytes.Length} bytes).";
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(this, "Could not create script from template:\n\n" + ex.Message, "New Script from Template", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+            }
+        }
+
         // ── Editing Helpers (Go to Line, Comment, Indent, Duplicate, Move) ───
         private void ShowGoToLineDialog(TextBoxBase box)
         {
@@ -1462,9 +1701,12 @@ namespace AirstrikeStudio
                     MoveLine(box, e.KeyCode == Keys.Up);
                     undoMgr.PushSnapshot();
                 }
+                else if (e.Control && e.Shift && e.KeyCode == Keys.F) ShowFindAcrossScripts();
+                else if (e.Control && e.Shift && e.KeyCode == Keys.I) FormatCurrentScript();
                 else if (e.Control && e.KeyCode == Keys.F) ShowFindBar(false);
                 else if (e.Control && e.KeyCode == Keys.H) ShowFindBar(true);
                 else if (e.Control && e.KeyCode == Keys.G) ShowGoToLineDialog(box);
+                else if (e.KeyCode == Keys.F8) ShowDiagnosticsDialog();
                 else return;
 
                 e.SuppressKeyPress = true;
@@ -1744,14 +1986,37 @@ namespace AirstrikeStudio
             statusCursor = new ToolStripStatusLabel { Text = "Ln 1, Col 1", AutoSize = false, Width = 110, ForeColor = Color.White };
             statusDocInfo = new ToolStripStatusLabel { Text = "0 lines • 0 chars", AutoSize = false, Width = 150, ForeColor = Color.White };
             statusMode = new ToolStripStatusLabel { Text = "C-Source Mode", AutoSize = false, Width = 120, ForeColor = Color.White };
+            statusProblems = new ToolStripStatusLabel
+            {
+                Text = "✔ 0 problems",
+                AutoSize = true,
+                ForeColor = Color.FromArgb(187, 247, 208),
+                IsLink = false,
+                Padding = new Padding(8, 0, 8, 0),
+                ToolTipText = "Click to open Problems & Diagnostics (F8)",
+            };
+            statusProblems.Click += (s, e) =>
+            {
+                if (latestDiagnostics.Count == 1)
+                    JumpToSourceLine(latestDiagnostics[0].Line);
+                else
+                    ShowDiagnosticsDialog();
+            };
+
+            liveDiagTimer = new Timer { Interval = 600 };
+            liveDiagTimer.Tick += (s, e) => { liveDiagTimer.Stop(); RunLiveDiagnosticsNow(); };
+            Disposed += (s, e) => liveDiagTimer?.Dispose();
+            if (sourceBox != null)
+                sourceBox.TextChanged += (s, e) => ScheduleLiveDiagnostics();
+
             var statusHelp = new ToolStripStatusLabel
             {
-                Text = "F5: Save | F7: Check | Ctrl+F/H: Find | Ctrl+/: Comment | Alt+Z: Wrap | Ctrl+/-/0: Zoom",
+                Text = "F5: Save | F8: Problems | Ctrl+Shift+F: Search All | Ctrl+F/H: Find | Ctrl+/: Comment",
                 Spring = true,
                 TextAlign = ContentAlignment.MiddleRight,
                 ForeColor = Color.FromArgb(224, 242, 254),
             };
-            editorFooter.Items.AddRange(new ToolStripItem[] { statusCursor, statusDocInfo, statusMode, statusHelp });
+            editorFooter.Items.AddRange(new ToolStripItem[] { statusCursor, statusDocInfo, statusMode, statusProblems, statusHelp });
             return editorFooter;
         }
 
