@@ -38,6 +38,14 @@ Map Studio offers full dual-engine support with zero configuration required. It 
 
 ---
 
+## What's New in v1.7.0
+
+- **Playtest From Camera Here (`Shift+F6` / `Tools → Test Mission From Camera Here`)**: Auto-saves dirty edits and launches `as3d_game.exe` straight at your current 3D camera position with God Mode enabled for instant ambush and boss-fight testing.
+- **Command Palette (`Ctrl+P` / `Help → Command Palette…`)**: Instant searchable popup listing every major editor action, tool, and keyboard shortcut in plain English.
+- **Quick-Start Guide (`Help → Quick-Start Guide…`)**: 3-step beginner workflow, quick-action starter buttons, and an essential camera/controls cheat sheet.
+- **Dedicated Script Override Editor Window (`…`)**: Clicking `…` on the Inspector's **Script override** row now opens a full, resizable, multi-line word-wrapped window with instant script search, file-existence verification, Explorer browse, and `Enter` to apply.
+- **Stability Polishes**: Cleaned up timer disposal on window close and diagnostic logging.
+
 ## What's New in v1.6.0
 
 - **Script Studio Language Upgrades (100% Standard RCSL Bytecode)**: Added `const` named constants, `++`/`--` shorthand, `for` loops (with proper `continue`), `switch / case / default` (single target evaluation, grouped labels, and proper nested `break`), and bitwise OR `|` (`OP_BOR 0x06`) with full syntax highlighting.

@@ -964,6 +964,20 @@ routine r0 {
             int breakTarget = nestedBreakPos >= 0 ? nestedBreakPos + nestedBreak.Code[nestedBreakPos].Item2 : -1;
             Check(nestedBreakPos >= 0 && breakTarget > debugCallPos && breakTarget < whileBackJmpPos,
                 "nested break inside switch jumps to switch exit (before enclosing while back-edge)");
+
+            // v1.7 Command Palette filter tests
+            var cmds = new List<EditorCommandItem>
+            {
+                new EditorCommandItem("Atmosphere", "Live Lighting, Fog & Water Tuner", "", "Tune fog and water", null),
+                new EditorCommandItem("Test", "Test Mission From Camera Here", "Shift+F6", "Launch at camera", null),
+                new EditorCommandItem("Edit", "Mirror Selection Horizontally", "Ctrl+Alt+H", "Flip objects", null),
+            };
+            var fogMatches = CommandPaletteDialog.FilterCommands(cmds, "fog water");
+            Check(fogMatches.Count == 1 && fogMatches[0].Title.Contains("Lighting"),
+                "CommandPaletteDialog.FilterCommands matches multi-token queries");
+            var testMatches = CommandPaletteDialog.FilterCommands(cmds, "Shift+F6");
+            Check(testMatches.Count == 1 && testMatches[0].Title.Contains("Camera"),
+                "CommandPaletteDialog.FilterCommands matches shortcut strings");
         }
 
         [STAThread]

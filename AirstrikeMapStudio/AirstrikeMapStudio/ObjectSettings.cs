@@ -1,7 +1,13 @@
 using System;
 using System.Collections.Generic;
 using System.ComponentModel;
+using System.Drawing;
+using System.Drawing.Design;
 using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Windows.Forms;
+using System.Windows.Forms.Design;
 
 namespace AirstrikeStudio
 {
@@ -240,12 +246,12 @@ namespace AirstrikeStudio
         // Script override
         // ═════════════════════════════════════════════════════════════════
 
+        internal string AssetsRoot => assets?.Root ?? "";
+
         [Category("Script"), DisplayName("Script override"),
-         TypeConverter(typeof(ScriptChoices)),
+         Editor(typeof(ScriptOverrideEditor), typeof(UITypeEditor)),
          RefreshProperties(RefreshProperties.All),
-         Description("Empty uses the object's default script. An override " +
-                     "takes priority and is retained when replacing the " +
-                     "object. Script code is not edited by this app.")]
+         Description("Empty uses the object's default script. Click '…' to open a full editor window where you can type freely, search all .scr files, or browse.")]
         public string ScriptOverride
         {
             get => p.Script;
@@ -484,6 +490,281 @@ namespace AirstrikeStudio
         {
             var p = c?.Instance as ObjectProperties;
             return new StandardValuesCollection(p == null ? new string[0] : p.ScriptOptions());
+        }
+    }
+
+    /// <summary>
+    /// Modal <see cref="UITypeEditor"/> for <see cref="ObjectProperties.ScriptOverride"/>:
+    /// opens a roomy, searchable window where the user can freely type, browse, or pick a script path.
+    /// </summary>
+    public sealed class ScriptOverrideEditor : UITypeEditor
+    {
+        public override UITypeEditorEditStyle GetEditStyle(ITypeDescriptorContext context) => UITypeEditorEditStyle.Modal;
+
+        public override object EditValue(ITypeDescriptorContext context, IServiceProvider provider, object value)
+        {
+            var props = context?.Instance as ObjectProperties;
+            string current = value as string ?? "";
+            string defaultScript = props?.DefaultScript ?? "(none)";
+            string assetsRoot = props?.AssetsRoot ?? "";
+            string[] options = props != null ? props.ScriptOptions() : new string[0];
+
+            var svc = provider?.GetService(typeof(IWindowsFormsEditorService)) as IWindowsFormsEditorService;
+            using (var dlg = new ScriptOverrideDialog(current, defaultScript, assetsRoot, options))
+            {
+                DialogResult res = svc != null ? svc.ShowDialog(dlg) : dlg.ShowDialog();
+                if (res == DialogResult.OK)
+                    return dlg.ScriptPath;
+            }
+            return value;
+        }
+    }
+
+    /// <summary>
+    /// Roomy Dark-Mode-aware dialog for editing an object's Script Override freely,
+    /// with instant search across all known .scr files, file existence verification, and Browse.
+    /// </summary>
+    public sealed class ScriptOverrideDialog : Form
+    {
+        private readonly string assetsRoot;
+        private readonly string[] allScripts;
+        private readonly TextBox txtPath;
+        private readonly Label lblExists;
+        private readonly TextBox txtSearch;
+        private readonly ListBox listScripts;
+        private bool syncing;
+
+        public string ScriptPath => (txtPath.Text ?? "").Replace("\r", " ").Replace("\n", " ").Trim();
+
+        public ScriptOverrideDialog(string currentPath, string defaultScript, string dataRoot, string[] scriptChoices)
+        {
+            assetsRoot = dataRoot ?? "";
+            allScripts = (scriptChoices ?? new string[0])
+                .Where(s => !string.IsNullOrWhiteSpace(s) && s != "(Use default script)")
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .OrderBy(s => s, StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+
+            Text = "Edit Script Override";
+            StartPosition = FormStartPosition.CenterParent;
+            MinimumSize = new Size(580, 480);
+            ClientSize = new Size(680, 520);
+            Font = EditorTheme.UiRegular;
+
+            var root = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                ColumnCount = 1,
+                RowCount = 6,
+                Padding = new Padding(12, 10, 12, 10),
+            };
+            root.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));      // 0: default script label
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));      // 1: override header + Browse button
+            root.RowStyles.Add(new RowStyle(SizeType.Absolute, 76f)); // 2: multiline wrapped editor box
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));      // 3: status badge + filter box
+            root.RowStyles.Add(new RowStyle(SizeType.Percent, 100f)); // 4: script list
+            root.RowStyles.Add(new RowStyle(SizeType.AutoSize));      // 5: bottom action buttons
+
+            var lblDef = new Label
+            {
+                Text = "Default object script: " + (string.IsNullOrWhiteSpace(defaultScript) ? "(none)" : defaultScript),
+                AutoSize = true,
+                Margin = new Padding(0, 0, 0, 6),
+                Font = EditorTheme.UiCaption,
+            };
+            root.Controls.Add(lblDef, 0, 0);
+
+            var headerRow = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 2, RowCount = 1, Margin = new Padding(0, 0, 0, 4) };
+            headerRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            headerRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            var lblPath = new Label
+            {
+                Text = "Script override or @directive (wraps automatically — leave empty for default):",
+                AutoSize = true,
+                Anchor = AnchorStyles.Left,
+                Font = EditorTheme.UiBold,
+                Margin = new Padding(0, 4, 8, 0),
+            };
+            var btnBrowse = new Button { Text = "Browse .scr…", AutoSize = true, Padding = new Padding(6, 2, 6, 2) };
+            btnBrowse.Click += (s, e) => BrowseScriptFile();
+            headerRow.Controls.Add(lblPath, 0, 0);
+            headerRow.Controls.Add(btnBrowse, 1, 0);
+            root.Controls.Add(headerRow, 0, 1);
+
+            txtPath = new TextBox
+            {
+                Dock = DockStyle.Fill,
+                Multiline = true,
+                WordWrap = true,
+                ScrollBars = ScrollBars.Vertical,
+                AcceptsReturn = false,
+                Font = EditorTheme.MonoSmall,
+                Text = currentPath ?? "",
+                Margin = new Padding(0, 0, 0, 4),
+            };
+            txtPath.KeyDown += (s, e) =>
+            {
+                if (e.KeyCode == Keys.Enter)
+                {
+                    e.SuppressKeyPress = true;
+                    e.Handled = true;
+                    DialogResult = DialogResult.OK;
+                    Close();
+                }
+            };
+            root.Controls.Add(txtPath, 0, 2);
+
+            var filterBlock = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 1, RowCount = 3, Margin = new Padding(0, 0, 0, 4) };
+            filterBlock.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            lblExists = new Label { AutoSize = true, Font = EditorTheme.UiCaption, Margin = new Padding(0, 0, 0, 6) };
+            var lblFilter = new Label { Text = "Quick pick from game scripts & directives (filter):", AutoSize = true, Font = EditorTheme.UiCaption, Margin = new Padding(0, 0, 0, 3) };
+            txtSearch = new TextBox { Dock = DockStyle.Fill, Font = EditorTheme.UiRegular, Margin = new Padding(0, 0, 0, 2) };
+            filterBlock.Controls.Add(lblExists, 0, 0);
+            filterBlock.Controls.Add(lblFilter, 0, 1);
+            filterBlock.Controls.Add(txtSearch, 0, 2);
+            root.Controls.Add(filterBlock, 0, 3);
+
+            listScripts = new ListBox
+            {
+                Dock = DockStyle.Fill,
+                IntegralHeight = false,
+                HorizontalScrollbar = true,
+                Font = EditorTheme.MonoSmall,
+                Margin = new Padding(0, 0, 0, 8),
+            };
+            root.Controls.Add(listScripts, 0, 4);
+
+            var bottomRow = new TableLayoutPanel { Dock = DockStyle.Fill, AutoSize = true, ColumnCount = 4, RowCount = 1, Margin = Padding.Empty };
+            bottomRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            bottomRow.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            bottomRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            bottomRow.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+            var btnClear = new Button { Text = "Use Default (Clear)", AutoSize = true, Padding = new Padding(8, 4, 8, 4) };
+            btnClear.Click += (s, e) => { txtPath.Text = ""; UpdateExistsBadge(); };
+
+            var btnApply = new Button
+            {
+                Text = "Apply Override",
+                Font = EditorTheme.UiBold,
+                AutoSize = true,
+                Padding = new Padding(12, 4, 12, 4),
+                Margin = new Padding(0, 0, 8, 0),
+                BackColor = Color.FromArgb(22, 163, 74),
+                ForeColor = Color.White,
+                FlatStyle = FlatStyle.Flat,
+                DialogResult = DialogResult.OK,
+            };
+            btnApply.FlatAppearance.BorderSize = 0;
+
+            var btnCancel = new Button
+            {
+                Text = "Cancel",
+                AutoSize = true,
+                Padding = new Padding(10, 4, 10, 4),
+                DialogResult = DialogResult.Cancel,
+            };
+            bottomRow.Controls.Add(btnClear, 0, 0);
+            bottomRow.Controls.Add(new Panel { Width = 1, Height = 1 }, 1, 0);
+            bottomRow.Controls.Add(btnApply, 2, 0);
+            bottomRow.Controls.Add(btnCancel, 3, 0);
+            root.Controls.Add(bottomRow, 0, 5);
+
+            txtPath.TextChanged += (s, e) => { if (!syncing) UpdateExistsBadge(); };
+            txtSearch.TextChanged += (s, e) => PopulateList();
+            listScripts.SelectedIndexChanged += (s, e) =>
+            {
+                if (syncing || listScripts.SelectedItem == null) return;
+                syncing = true;
+                txtPath.Text = listScripts.SelectedItem.ToString();
+                syncing = false;
+                UpdateExistsBadge();
+            };
+            listScripts.DoubleClick += (s, e) =>
+            {
+                if (listScripts.SelectedItem == null) return;
+                txtPath.Text = listScripts.SelectedItem.ToString();
+                DialogResult = DialogResult.OK;
+                Close();
+            };
+
+            Controls.Add(root);
+
+            AcceptButton = btnApply;
+            CancelButton = btnCancel;
+
+            PopulateList();
+            UpdateExistsBadge();
+            EditorTheme.ApplyToDialog(this);
+            Shown += (s, e) => { txtPath.Focus(); txtPath.SelectionStart = txtPath.Text.Length; txtPath.ScrollToCaret(); };
+        }
+
+        private void PopulateList()
+        {
+            string q = txtSearch.Text.Trim();
+            listScripts.BeginUpdate();
+            listScripts.Items.Clear();
+            foreach (string s in allScripts)
+            {
+                if (q.Length == 0 || s.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0)
+                    listScripts.Items.Add(s);
+            }
+            listScripts.EndUpdate();
+        }
+
+        private void UpdateExistsBadge()
+        {
+            string rel = ScriptPath;
+            if (string.IsNullOrEmpty(rel))
+            {
+                lblExists.Text = "Empty — object will use its default script.";
+                lblExists.ForeColor = Color.FromArgb(148, 163, 184);
+                return;
+            }
+            if (rel.StartsWith("@", StringComparison.Ordinal))
+            {
+                lblExists.Text = "✦ Inline engine directive (@portal / @warp) — saved verbatim.";
+                lblExists.ForeColor = Color.FromArgb(56, 189, 248);
+                return;
+            }
+            if (string.IsNullOrEmpty(assetsRoot))
+            {
+                lblExists.Text = "Custom script override path.";
+                lblExists.ForeColor = Color.FromArgb(148, 163, 184);
+                return;
+            }
+            string clean = rel.Replace('/', '\\').TrimStart('\\');
+            bool exists = File.Exists(Path.Combine(assetsRoot, clean))
+                || File.Exists(Path.Combine(assetsRoot, "scripts", clean));
+            lblExists.Text = exists
+                ? "✓ Script file found in game data folder"
+                : "✗ Script file not found at data\\" + clean;
+            lblExists.ForeColor = exists ? Color.FromArgb(34, 197, 94) : Color.FromArgb(248, 113, 113);
+        }
+
+        private void BrowseScriptFile()
+        {
+            string initial = !string.IsNullOrEmpty(assetsRoot) && Directory.Exists(Path.Combine(assetsRoot, "scripts"))
+                ? Path.Combine(assetsRoot, "scripts")
+                : assetsRoot;
+            using (var ofd = new OpenFileDialog
+            {
+                Title = "Select Script (.scr)",
+                Filter = "AirStrike Scripts (*.scr)|*.scr|All Files (*.*)|*.*",
+                InitialDirectory = initial,
+            })
+            {
+                if (ofd.ShowDialog(this) != DialogResult.OK) return;
+                string chosen = ofd.FileName;
+                if (!string.IsNullOrEmpty(assetsRoot))
+                {
+                    try { chosen = MissionSettings.RelativePath(assetsRoot, chosen); }
+                    catch (Exception ex) { AppLog.Warn(ex); }
+                }
+                txtPath.Text = chosen;
+                UpdateExistsBadge();
+            }
         }
     }
 }

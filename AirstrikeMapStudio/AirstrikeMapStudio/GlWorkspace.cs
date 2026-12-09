@@ -74,6 +74,117 @@ namespace AirstrikeStudio
             }
         }
 
+        private void OpenQuickStartGuide()
+        {
+            using (var dlg = new QuickStartDialog(
+                onOpenMap: () => OpenDocument(),
+                onNewMap: () => NewDocument(),
+                onOpenScriptStudio: () => OpenScriptInspector(),
+                onOpenLighting: () => OpenLightingTuner(),
+                onOpenPalette: () => OpenCommandPalette()))
+            {
+                dlg.ShowDialog(this);
+            }
+        }
+
+        public void QuickTestFromCamera()
+        {
+            if (Preview == null) return;
+            string dataRoot = inspectorAssets?.Root ?? "";
+            if (string.IsNullOrWhiteSpace(dataRoot) || !Directory.Exists(dataRoot))
+            {
+                ShowToast("Choose a valid game data folder first.");
+                return;
+            }
+            if (string.IsNullOrWhiteSpace(currentDocumentPath) || !File.Exists(currentDocumentPath))
+            {
+                ShowToast("Save the map first before playtesting from camera.");
+                return;
+            }
+            if (documentDirty != null && documentDirty())
+            {
+                SaveDocument(false);
+            }
+
+            int missionSlot = -1;
+            string levelsPath = Path.Combine(dataRoot, "maps", "levels.txt");
+            if (File.Exists(levelsPath))
+            {
+                try
+                {
+                    var doc = new MissionDocument(levelsPath);
+                    string fullOpen = Path.GetFullPath(currentDocumentPath);
+                    for (int i = 0; i < doc.Entries.Count; i++)
+                    {
+                        string rel = MissionPreset.Quoted(doc.Entries[i].Block, "map");
+                        if (!string.IsNullOrEmpty(rel) && string.Equals(MissionSettings.FullPath(dataRoot, rel), fullOpen, StringComparison.OrdinalIgnoreCase))
+                        {
+                            missionSlot = i;
+                            break;
+                        }
+                    }
+                }
+                catch (Exception ex) { AppLog.Warn(ex); }
+            }
+
+            if (missionSlot < 0)
+            {
+                ShowToast("Map is not assigned in levels.txt — opening Test Mission dialog…");
+                menuTestMission?.PerformClick();
+                return;
+            }
+
+            var camGrid = new PointF((float)Preview.CenterX, (float)Preview.CenterY);
+            var proc = TestGameLauncher.LaunchProcess(dataRoot, null, out string msg, missionSlot, godMode: true, startGrid: camGrid);
+            if (proc != null)
+                ShowToast($"▶ Launching OpenAirStrike at camera ({camGrid.X:0.#}, {camGrid.Y:0.#}) [God Mode]…");
+            else
+                MessageBox.Show(this, msg ?? "Could not launch OpenAirStrike.", "Test From Camera", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+
+        public void OpenCommandPalette()
+        {
+            var commands = new List<EditorCommandItem>
+            {
+                new EditorCommandItem("File", "New Blank Map…", "Ctrl+N", "Create a new empty AirStrike 3D map.", () => NewDocument()),
+                new EditorCommandItem("File", "Open Map (.hsc)…", "Ctrl+O", "Open an existing .hsc map file.", () => OpenDocument()),
+                new EditorCommandItem("File", "Save Map", "Ctrl+S", "Save current map changes.", () => SaveDocument(false)),
+                new EditorCommandItem("File", "Save Map As…", "Ctrl+Shift+S", "Save a copy of the map to a new file.", () => SaveDocument(true)),
+                new EditorCommandItem("Test", "Test Mission (Playtest)", "F6", "Open Test Mission runner (OpenAirStrike / Original Trilogy).", () => menuTestMission?.PerformClick()),
+                new EditorCommandItem("Test", "Test Mission From Camera Here", "Shift+F6", "Launch OpenAirStrike immediately at current 3D camera position with God Mode.", () => QuickTestFromCamera()),
+                new EditorCommandItem("Test", "Verify Map Integrity (Headless)", "F7", "Run sub-second headless OpenAirStrike simulation audit.", () => menuVerifyMap?.PerformClick()),
+                new EditorCommandItem("Atmosphere", "Live Lighting, Fog & Water Tuner…", "", "Tune fog, sun color/direction, ambient tint, night mode, and water Z at 60 FPS.", () => OpenLightingTuner()),
+                new EditorCommandItem("Campaign", "Campaign & Levels Manager (levels.txt)…", "", "Reorder, add, clone, delete, audit missions and edit story briefings.", () => OpenCampaignManager()),
+                new EditorCommandItem("Map", "Mission Settings…", "F4", "Edit full levels.txt environment properties.", () => menuMissionSettings?.PerformClick()),
+                new EditorCommandItem("Map", "Resize Map…", "", "Expand or crop the map grid dimensions.", () => menuResizeMap?.PerformClick()),
+                new EditorCommandItem("Map", "Encounter & Pacing Stats…", "", "Inspect enemy density along the Y-corridor with click-to-jump.", () => OpenEncounterStats()),
+                new EditorCommandItem("Map", "Copy Terrain & Tile Region at Camera…", "", "Copy a grid patch of heights and/or tiles centered on the camera.", () => PromptCopyTerrainRegion()),
+                new EditorCommandItem("Map", "Check Map / Diagnostics…", "F5", "Audit missing models, scripts, routes, and out-of-bounds units.", () => menuMapChecks?.PerformClick()),
+                new EditorCommandItem("Edit", "Find Placed Objects…", "Ctrl+F", "Search placed units by name, script override, drop item, or position.", () => OpenFindPlacedObjects()),
+                new EditorCommandItem("Edit", "Mirror Selection Horizontally", "Ctrl+Alt+H", "Flip selected objects and routes across the X axis.", () => Preview.MirrorGroup(horizontal: true, routes: Preview.MoveRoutes)),
+                new EditorCommandItem("Edit", "Mirror Selection Vertically", "Ctrl+Alt+V", "Flip selected objects and routes across the Y axis.", () => Preview.MirrorGroup(horizontal: false, routes: Preview.MoveRoutes)),
+                new EditorCommandItem("Edit", "Save Selection as Prefab Stamp…", "", "Save selected formation (including routes & facing) as .as3dstamp.", () => SaveSelectionAsPrefab()),
+                new EditorCommandItem("Edit", "Place Prefab Stamp at Camera…", "", "Stamp a saved .as3dstamp formation at camera center.", () => PlacePrefabAtCamera()),
+                new EditorCommandItem("View", "Corridor Scroll Preview (Play / Pause)", "F8", "Scroll camera up the map at AirStrike's real 42 u/s speed.", () => ToggleCorridorScroll()),
+                new EditorCommandItem("View", "Toggle Inspector Panel", "F9", "Collapse or restore the right-hand Inspector / Palette sidebar.", () => ToggleInspector()),
+                new EditorCommandItem("View", "Toggle Dark Mode Theme", "", "Switch between Dark Mode and classic Light Mode.", () => ApplyTheme(!DarkModeEnabled)),
+                new EditorCommandItem("View", "Reset Camera Angle", "Home", "Reset 3D camera pitch, heading, and zoom distance.", () => { Preview.Pitch = 45; Preview.Heading = -90; Preview.Distance = 270 / Math.Sin(Math.PI / 4); Preview.Invalidate(); }),
+                new EditorCommandItem("Tools", "Script Studio (.scr IDE)…", "Ctrl+Alt+S", "Open the built-in .scr decompiler, compiler, and IntelliSense IDE.", () => OpenScriptInspector()),
+                new EditorCommandItem("Tools", "Model Inspector…", "", "Inspect 3D .mdl meshes and skins.", () => LaunchModelTool()),
+                new EditorCommandItem("Help", "Quick-Start Guide…", "", "3-step beginner workflow and essential controls cheat sheet.", () => OpenQuickStartGuide()),
+                new EditorCommandItem("Help", "Keyboard Shortcuts & Full Guide", "F1", "Searchable hotkeys and workspace manual.", () => EditorHelp.Show(this)),
+                new EditorCommandItem("Help", "Check for Updates…", "", "Check GitHub Releases for a newer version of AirStrike Map Studio.", () => CheckForUpdatesInteractive()),
+            };
+
+            using (var dlg = new CommandPaletteDialog(commands))
+            {
+                if (dlg.ShowDialog(this) == DialogResult.OK && dlg.SelectedCommand?.Execute != null)
+                {
+                    dlg.SelectedCommand.Execute();
+                }
+            }
+        }
+
         private void OpenLightingTuner()
         {
             if (Preview == null) return;
@@ -916,12 +1027,13 @@ namespace AirstrikeStudio
 
             menuTools = new ToolStripMenuItem("&Tools");
             menuTestMission = new ToolStripMenuItem("&Test Mission (F6)", null, (s, e) => { }, Keys.F6);
+            var itemTestFromCam = new ToolStripMenuItem("Test Mission &From Camera Here (Shift+F6)", null, (s, e) => QuickTestFromCamera(), Keys.Shift | Keys.F6);
             menuVerifyMap = new ToolStripMenuItem("&Verify Map Integrity [Headless] (F7)", null, (s, e) => { }, Keys.F7);
             var itemScriptStudio = new ToolStripMenuItem("&Script Studio…", null, (s, e) => OpenScriptInspector()) { ShortcutKeyDisplayString = "Ctrl+Alt+S" };
             var itemModelInspector = new ToolStripMenuItem("&Model Inspector…", null, (s, e) => LaunchModelTool());
             menuTools.DropDownItems.AddRange(new ToolStripItem[]
             {
-                menuTestMission, menuVerifyMap, new ToolStripSeparator(), itemScriptStudio, itemModelInspector
+                menuTestMission, itemTestFromCam, menuVerifyMap, new ToolStripSeparator(), itemScriptStudio, itemModelInspector
             });
 
             BuildViewMenu();
@@ -929,7 +1041,10 @@ namespace AirstrikeStudio
             menuHelp = new ToolStripMenuItem("&Help");
             menuHelp.DropDownItems.AddRange(new ToolStripItem[]
             {
+                new ToolStripMenuItem("&Command Palette…", null, (s, e) => OpenCommandPalette(), Keys.Control | Keys.P),
+                new ToolStripMenuItem("&Quick-Start Guide…", null, (s, e) => OpenQuickStartGuide()),
                 new ToolStripMenuItem("&Keyboard Shortcuts & Guide", null, (s, e) => EditorHelp.Show(this), Keys.F1),
+                new ToolStripSeparator(),
                 new ToolStripMenuItem("Check for &Updates…", null, (s, e) => CheckForUpdatesInteractive()),
                 new ToolStripSeparator(),
                 new ToolStripMenuItem("&About AirStrike 3D Map Studio", null, (s, e) => EditorHelp.ShowAbout(this)),
@@ -993,6 +1108,7 @@ namespace AirstrikeStudio
             startupUpdateCheckScheduled = true;
 
             var delayTimer = new Timer { Interval = 3000 };
+            Disposed += (s, e) => delayTimer.Dispose();
             delayTimer.Tick += async (s, e) =>
             {
                 delayTimer.Stop();

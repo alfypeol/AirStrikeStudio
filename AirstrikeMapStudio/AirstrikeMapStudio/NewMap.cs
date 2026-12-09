@@ -113,7 +113,7 @@ namespace AirstrikeStudio
                         string.Equals(p.MapPath, candidate, StringComparison.OrdinalIgnoreCase));
                     if (exact != null) return exact.Block;
                 }
-                catch { }
+                catch (Exception ex) { AppLog.Warn(ex); }
             }
 
             // 2. Fallback to filename match.

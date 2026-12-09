@@ -106,6 +106,9 @@
     <Compile Include="ScriptStudioTools.cs">
       <SubType>Form</SubType>
     </Compile>
+    <Compile Include="EditorQuickStart.cs">
+      <SubType>Form</SubType>
+    </Compile>
     <Compile Include="FindPlacedObjectsDialog.cs">
       <SubType>Form</SubType>
     </Compile>
